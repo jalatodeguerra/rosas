@@ -1,0 +1,20 @@
+import rosas as gui
+
+class Counter {
+    count: int = 0
+}
+
+impl gui.View for Counter {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        return gui.col().gap(12).pad(16).fill("#1e1e24").children([
+            gui.text("Pressed {self.count} times").color("#e6e6ea").size(20),
+            gui.button("Add one").key("add").on_press(cx.handler(self, fn(c: Counter) {
+                c.count += 1
+            })),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Counter", Counter {}).run()
+}

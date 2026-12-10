@@ -1,0 +1,290 @@
+// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M0 spike.
+//
+//     import rosas as gui
+//
+// A view is a class that implements `View`. `render` builds a tree of `El` values; the app loop
+// sends the whole tree to Rune (no diffing yet), waits for an event, runs the handler that was
+// attached to the pressed element, and renders again when a handler changed something.
+
+import json
+import rosas_native
+import wire
+
+// ---- elements ----
+
+// What a handler is. A struct, so that an element can hold "maybe a handler" as `Handler?`.
+pub struct Handler {
+    pub run: fn()
+}
+
+// One node of the element tree. A class, so the builder methods below change it in place and
+// return it (`gui.col().gap(12).pad(16)` allocates nothing per call).
+pub class El {
+    kind: str
+    key: str? = none
+    props: wire.Props = wire.Props {}
+    children: List[El] = []
+    press: Handler? = none
+}
+
+pub fn col() -> El => El { kind: "col" }
+
+pub fn row() -> El => El { kind: "row" }
+
+pub fn spacer() -> El => El { kind: "spacer" }
+
+pub fn text(content: str) -> El {
+    let e = El { kind: "text" }
+    e.props.text = some(content)
+    return e
+}
+
+// A pressable box with a label: the first control of the kit that will come later.
+pub fn button(label: str) -> El {
+    let e = El { kind: "box" }
+    e.props.label = some(label)
+    e.props.role = some("button")
+    e.props.px = some(16.0)
+    e.props.py = some(8.0)
+    e.props.radius = some(6.0)
+    e.props.fill = some("#3b6cf6")
+    e.props.cursor = some("pointer")
+    e.children.push(text(label).color("#ffffff"))
+    return e
+}
+
+impl El {
+    // Identity across renders, and how tests and handlers find the node.
+    pub fn key(self, k: str) -> El {
+        self.key = some(k)
+        return self
+    }
+
+    pub fn children(self, kids: List[El]) -> El {
+        for k in kids {
+            self.children.push(k)
+        }
+        return self
+    }
+
+    pub fn child(self, kid: El) -> El {
+        self.children.push(kid)
+        return self
+    }
+
+    pub fn pad(self, v: float) -> El {
+        self.props.pad = some(v)
+        return self
+    }
+
+    pub fn px(self, v: float) -> El {
+        self.props.px = some(v)
+        return self
+    }
+
+    pub fn py(self, v: float) -> El {
+        self.props.py = some(v)
+        return self
+    }
+
+    pub fn gap(self, v: float) -> El {
+        self.props.gap = some(v)
+        return self
+    }
+
+    pub fn w(self, v: float) -> El {
+        self.props.w = some(v)
+        return self
+    }
+
+    pub fn h(self, v: float) -> El {
+        self.props.h = some(v)
+        return self
+    }
+
+    pub fn grow(self, v: float) -> El {
+        self.props.grow = some(v)
+        return self
+    }
+
+    pub fn fill(self, color: str) -> El {
+        self.props.fill = some(color)
+        return self
+    }
+
+    pub fn radius(self, v: float) -> El {
+        self.props.radius = some(v)
+        return self
+    }
+
+    pub fn border(self, width: float, color: str) -> El {
+        self.props.border_width = some(width)
+        self.props.border_color = some(color)
+        return self
+    }
+
+    // Cross-axis alignment: "start", "center", "end", "stretch".
+    pub fn align(self, a: str) -> El {
+        self.props.align_items = some(a)
+        return self
+    }
+
+    // Main-axis distribution: "start", "center", "end", "between", "around", "evenly".
+    pub fn justify(self, j: str) -> El {
+        self.props.justify = some(j)
+        return self
+    }
+
+    // Text style (on `text` elements).
+    pub fn color(self, c: str) -> El {
+        self.props.color = some(c)
+        return self
+    }
+
+    pub fn size(self, v: float) -> El {
+        self.props.font_size = some(v)
+        return self
+    }
+
+    pub fn weight(self, v: float) -> El {
+        self.props.font_weight = some(v)
+        return self
+    }
+
+    pub fn on_press(self, h: Handler) -> El {
+        self.press = some(h)
+        self.props.on_press = true
+        return self
+    }
+}
+
+// ---- the view tree ----
+
+// The tree is a function of the state: `render` runs again after a handler changed it.
+pub interface View {
+    fn render(self, cx: Cx) -> El
+}
+
+// What `render` gets. It makes handlers (`cx.handler`) and says that the view changed
+// (`cx.notify()`).
+pub class Cx {
+    dirty: bool = true
+}
+
+impl Cx {
+    // A handler that gets the view back, so it never captures `self`:
+    //     cx.handler(self, fn(c: Counter) { c.count += 1 })
+    // Running it marks the view changed.
+    //
+    // GAP: the plan's `cx.handler(fn(c: Counter) ..)` needs `Cx` to turn its `View` back into a
+    // `Counter` (an interface value has no downcast: `as[T]` exists for `Error` only), so the
+    // view is passed in. The handler holds the view and the `Cx`, neither holds the handler: no
+    // reference cycle.
+    pub fn handler[V](self, view: V, f: fn(V)) -> Handler {
+        return Handler {
+            run: fn() {
+                f(view)
+                self.dirty = true
+            }
+        }
+    }
+
+    pub fn notify(self) {
+        self.dirty = true
+    }
+}
+
+// How many elements the tree has (the root counts).
+pub fn node_count(e: El) -> int {
+    let mut n = 1
+    for c in e.children {
+        n += node_count(c)
+    }
+    return n
+}
+
+// ---- encoding ----
+
+class Ids {
+    next: int = 1
+}
+
+fn to_node(e: El, ids: Ids, table: Map[str, fn()]) -> wire.Node {
+    let id = ids.next
+    ids.next += 1
+    let kids: List[wire.Node] = []
+    for c in e.children {
+        kids.push(to_node(c, ids, table))
+    }
+    let mut key = e.key
+    if let some(h) = e.press {
+        let k = key or "~{id}"
+        table[k] = h.run
+        key = some(k)
+    }
+    return wire.Node { id: id, kind: e.kind, key: key, props: e.props, children: kids }
+}
+
+fn root_node(root: El, table: Map[str, fn()]) -> wire.Node {
+    let mut node = to_node(root, Ids {}, table)
+    node.props.w_full = true
+    node.props.h_full = true
+    return node
+}
+
+// The NDJSON line that replaces Rune's tree with `root`. Public for tests and benchmarks.
+pub fn encode_tree(root: El) -> str {
+    let table = Map[str, fn()]()
+    return wire.tree_line(root_node(root, table))
+}
+
+// ---- the app ----
+
+pub class App {
+    root: View? = none
+}
+
+impl App {
+    pub fn new() -> App => App {}
+
+    // M0 has one window, and its title is fixed by the host (`rosas-run`).
+    pub fn window(self, title: str, root: View) -> App {
+        self.root = some(root)
+        return self
+    }
+
+    // Runs until the window closes: render, send, wait for an event, handle it, repeat.
+    pub fn run(self) {
+        let root = self.root.expect("App.window was not called")
+        let cx = Cx {}
+        let table = Map[str, fn()]()
+        while true {
+            if cx.dirty {
+                cx.dirty = false
+                table.clear()
+                let tree = root_node(root.render(cx), table)
+                rosas_native.send(wire.tree_line(tree)) or |e| {
+                    print("rosas: Rune refused the tree: {e}")
+                    return
+                }
+            }
+            let line = rosas_native.next_event()
+            let ev = wire.parse_event(line) or {
+                continue
+            }
+            if ev.kind == "unmounted" {
+                break
+            }
+            if ev.kind == "press" {
+                if let some(k) = ev.key {
+                    if let some(run) = table.get(k) {
+                        run()
+                    }
+                }
+            }
+            if ev.kind == "error" {
+                print("rosas: {ev.message or "unknown error"}")
+            }
+        }
+    }
+}

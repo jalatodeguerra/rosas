@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  headless-test:
+    name: headless test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Rune's README ("Linux system packages"): the libraries a windowed Rune app loads with
+      # dlopen. The headless test opens no window, but the packages are cheap and keep this job
+      # the same as one that runs the windowed app under Xvfb later.
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
+
+      # rust-toolchain.toml pins 1.99.1 (Rune's channel); rustup installs it on first use.
+      - name: Show toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build -j 4 --workspace
+
+      # No display and no GPU: Rune's HeadlessEmbed runs the counter, the test presses the
+      # button by key and asserts the text became "Pressed 1 times".
+      - name: Headless test
+        run: cargo test -j 4 --workspace
+        env:
+          RUNE_PERF_WARN: "0"
+
+      - name: Run the counter headless (CLI)
+        run: cargo run -j 4 -p rosas-run -- --headless examples/counter --texts --press add --press add
+        env:
+          RUNE_PERF_WARN: "0"

@@ -1,0 +1,75 @@
+// Builds and encodes a tree of about 2,000 nodes, as a view that rebuilds every frame would.
+//
+//     rosas-run --headless bench/tree
+//
+// Prints, per iteration (mean of the timed runs): building the `El` tree, encoding it
+// (`El` -> wire structs -> JSON text), and sending it to Rune's headless runtime (JSON parse +
+// tree validation + retained store, no layout or painting).
+
+import rosas as gui
+import rosas_native
+import time
+
+const ROWS = 110
+const WARMUP = 3
+const RUNS = 20
+
+fn cell(i: int, j: int) -> gui.El {
+    return gui.col().gap(2).pad(4).fill("#2a2a32").radius(4).children([
+        gui.text("cell {i}.{j}").color("#dddddd").size(13),
+    ])
+}
+
+fn make_row(i: int) -> gui.El {
+    let r = gui.row().gap(8).align("center").children([gui.text("row {i}").weight(600)])
+    for j in 0..6 {
+        r.child(cell(i, j))
+    }
+    r.child(gui.button("Open").key("open-{i}").on_press(gui.Handler { run: fn() {} }))
+    r.child(gui.button("Close").key("close-{i}").on_press(gui.Handler { run: fn() {} }))
+    return r
+}
+
+fn build() -> gui.El {
+    let root = gui.col().gap(4).pad(8)
+    for i in 0..ROWS {
+        root.child(make_row(i))
+    }
+    return root
+}
+
+fn ms(seconds: float) -> str => "{seconds * 1000.0:.2} ms"
+
+fn main() {
+    let nodes = gui.node_count(build())
+    print("nodes: {nodes}")
+
+    let mut t_build = 0.0
+    let mut t_encode = 0.0
+    let mut t_send = 0.0
+    let mut bytes = 0
+    for run in 0..(WARMUP + RUNS) {
+        let t0 = time.now()
+        let tree = build()
+        let t1 = time.now()
+        let line = gui.encode_tree(tree)
+        let t2 = time.now()
+        rosas_native.send(line) or |e| {
+            print("send failed: {e}")
+            return
+        }
+        let t3 = time.now()
+        if run >= WARMUP {
+            t_build += t1 - t0
+            t_encode += t2 - t1
+            t_send += t3 - t2
+        }
+        bytes = line.len()
+    }
+    let n = float(RUNS)
+    print("json bytes: {bytes}")
+    print("build El tree:        {ms(t_build / n)}")
+    print("encode to JSON:       {ms(t_encode / n)}   (wire structs + json.encode)")
+    print("Rune replace_tree:    {ms(t_send / n)}   (parse + validate + store; headless)")
+    print("build + encode:       {ms((t_build + t_encode) / n)} per frame")
+}
