@@ -95,10 +95,7 @@ fn keyed_insert_and_remove_touch_only_those_nodes() {
 #[test]
 fn child_views_render_and_notify() {
     let mut run = start("tabs");
-    assert_eq!(
-        run.texts(),
-        ["Page", "a: 0", "+", "b: 0", "+", "rename"]
-    );
+    assert_eq!(run.texts(), ["Page", "a: 0", "+", "b: 0", "+", "rename"]);
     let text_a = run.node_by_key("a-text").unwrap();
 
     // A press inside a child view: its own handler, its own state, one small patch.
@@ -145,5 +142,20 @@ fn no_wake_without_a_change() {
     run.advance(0.01).unwrap();
     run.advance(0.01).unwrap();
     assert_eq!(run.commands().len(), 1);
+    run.close().unwrap();
+}
+
+#[test]
+fn every_element_and_style_is_accepted_by_rune() {
+    // A bad property name or value would make Rune refuse the tree, and the program stops.
+    let mut run = start("kit");
+    assert_eq!(run.commands()[0].cmd, "replace_tree");
+    assert!(run.texts().contains(&"styled".to_string()));
+
+    // Changing a style sends a `set_props` with the whole new prop set, nothing else.
+    run.press("toggle").unwrap();
+    assert_eq!(last(&run), patch(&["set_props"]));
+    run.press("toggle").unwrap();
+    assert_eq!(last(&run), patch(&["set_props"]));
     run.close().unwrap();
 }

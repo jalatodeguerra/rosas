@@ -25,12 +25,13 @@ pub struct Handler {
 pub class El {
     kind: str
     key: str? = none
-    props: wire.Props = wire.Props {}
+    st: List[wire.Prop] = []
     children: List[El] = []
     press: Handler? = none
     hover: fn(bool)? = none
     view: View? = none
     id: int = 0
+    handlers: bool = false
 }
 
 pub fn col() -> El => El { kind: "col" }
@@ -46,13 +47,13 @@ pub fn spacer() -> El => El { kind: "spacer" }
 // A container that scrolls vertically; `.scroll("both")` etc. choose another mode.
 pub fn scroll() -> El {
     let e = El { kind: "col" }
-    e.props.scroll = some("vertical")
+    e.st.push(.Scroll("vertical"))
     return e
 }
 
 pub fn text(content: str) -> El {
     let e = El { kind: "text" }
-    e.props.text = some(content)
+    e.st.push(.Text(content))
     return e
 }
 
@@ -63,13 +64,13 @@ pub fn view(v: View) -> El => El { kind: "view", view: some(v) }
 // A pressable box with a label: the first control of the kit that will come later.
 pub fn button(label: str) -> El {
     let e = El { kind: "box" }
-    e.props.label = some(label)
-    e.props.role = some("button")
-    e.props.px = some(16.0)
-    e.props.py = some(8.0)
-    e.props.radius = some(6.0)
-    e.props.fill = some("#3b6cf6")
-    e.props.cursor = some("pointer")
+    e.st.push(.Label(label))
+    e.st.push(.Role("button"))
+    e.st.push(.Px(16.0))
+    e.st.push(.Py(8.0))
+    e.st.push(.Radius(6.0))
+    e.st.push(.Fill("#3b6cf6"))
+    e.st.push(.Cursor("pointer"))
     e.children.push(text(label).color("#ffffff"))
     return e
 }
@@ -97,135 +98,135 @@ impl El {
     // ---- size ----
 
     pub fn w(self, v: float) -> El {
-        self.props.w = some(v)
+        self.st.push(.W(v))
         return self
     }
 
     pub fn h(self, v: float) -> El {
-        self.props.h = some(v)
+        self.st.push(.H(v))
         return self
     }
 
     pub fn w_full(self) -> El {
-        self.props.w_full = some(true)
+        self.st.push(.WFull)
         return self
     }
 
     pub fn h_full(self) -> El {
-        self.props.h_full = some(true)
+        self.st.push(.HFull)
         return self
     }
 
     pub fn w_fit(self) -> El {
-        self.props.w_fit = some(true)
+        self.st.push(.WFit)
         return self
     }
 
     pub fn h_fit(self) -> El {
-        self.props.h_fit = some(true)
+        self.st.push(.HFit)
         return self
     }
 
     // Fractions (0..1) of the parent.
     pub fn w_frac(self, v: float) -> El {
-        self.props.w_frac = some(v)
+        self.st.push(.WFrac(v))
         return self
     }
 
     pub fn h_frac(self, v: float) -> El {
-        self.props.h_frac = some(v)
+        self.st.push(.HFrac(v))
         return self
     }
 
     pub fn min_w(self, v: float) -> El {
-        self.props.min_w = some(v)
+        self.st.push(.MinW(v))
         return self
     }
 
     pub fn max_w(self, v: float) -> El {
-        self.props.max_w = some(v)
+        self.st.push(.MaxW(v))
         return self
     }
 
     pub fn min_h(self, v: float) -> El {
-        self.props.min_h = some(v)
+        self.st.push(.MinH(v))
         return self
     }
 
     pub fn max_h(self, v: float) -> El {
-        self.props.max_h = some(v)
+        self.st.push(.MaxH(v))
         return self
     }
 
     pub fn grow(self, v: float) -> El {
-        self.props.grow = some(v)
+        self.st.push(.Grow(v))
         return self
     }
 
     pub fn shrink(self, v: float) -> El {
-        self.props.shrink = some(v)
+        self.st.push(.Shrink(v))
         return self
     }
 
     // ---- spacing ----
 
     pub fn pad(self, v: float) -> El {
-        self.props.pad = some(v)
+        self.st.push(.Pad(v))
         return self
     }
 
     pub fn px(self, v: float) -> El {
-        self.props.px = some(v)
+        self.st.push(.Px(v))
         return self
     }
 
     pub fn py(self, v: float) -> El {
-        self.props.py = some(v)
+        self.st.push(.Py(v))
         return self
     }
 
     pub fn pt(self, v: float) -> El {
-        self.props.pt = some(v)
+        self.st.push(.Pt(v))
         return self
     }
 
     pub fn pr(self, v: float) -> El {
-        self.props.pr = some(v)
+        self.st.push(.Pr(v))
         return self
     }
 
     pub fn pb(self, v: float) -> El {
-        self.props.pb = some(v)
+        self.st.push(.Pb(v))
         return self
     }
 
     pub fn pl(self, v: float) -> El {
-        self.props.pl = some(v)
+        self.st.push(.Pl(v))
         return self
     }
 
     pub fn mt(self, v: float) -> El {
-        self.props.mt = some(v)
+        self.st.push(.Mt(v))
         return self
     }
 
     pub fn mr(self, v: float) -> El {
-        self.props.mr = some(v)
+        self.st.push(.Mr(v))
         return self
     }
 
     pub fn mb(self, v: float) -> El {
-        self.props.mb = some(v)
+        self.st.push(.Mb(v))
         return self
     }
 
     pub fn ml(self, v: float) -> El {
-        self.props.ml = some(v)
+        self.st.push(.Ml(v))
         return self
     }
 
     pub fn gap(self, v: float) -> El {
-        self.props.gap = some(v)
+        self.st.push(.Gap(v))
         return self
     }
 
@@ -233,113 +234,113 @@ impl El {
 
     // Cross-axis alignment: "start", "center", "end", "stretch", "baseline".
     pub fn align(self, a: str) -> El {
-        self.props.align_items = some(a)
+        self.st.push(.AlignItems(a))
         return self
     }
 
     // Main-axis distribution: "start", "center", "end", "between", "around", "evenly".
     pub fn justify(self, j: str) -> El {
-        self.props.justify = some(j)
+        self.st.push(.Justify(j))
         return self
     }
 
     // Lets a row/column wrap onto further lines.
     pub fn wrap(self) -> El {
-        self.props.flex_wrap = some(true)
+        self.st.push(.FlexWrap)
         return self
     }
 
     // Takes the element out of the flow, at (x, y) in its parent.
     pub fn absolute(self, x: float, y: float) -> El {
-        self.props.absolute = some([x, y])
+        self.st.push(.Absolute(x, y))
         return self
     }
 
     // "vertical", "vertical_stick_bottom", "horizontal" or "both".
     pub fn scroll(self, mode: str) -> El {
-        self.props.scroll = some(mode)
+        self.st.push(.Scroll(mode))
         return self
     }
 
     // ---- paint ----
 
     pub fn fill(self, color: str) -> El {
-        self.props.fill = some(color)
+        self.st.push(.Fill(color))
         return self
     }
 
     pub fn radius(self, v: float) -> El {
-        self.props.radius = some(v)
+        self.st.push(.Radius(v))
         return self
     }
 
     pub fn border(self, width: float, color: str) -> El {
-        self.props.border_width = some(width)
-        self.props.border_color = some(color)
+        self.st.push(.BorderWidth(width))
+        self.st.push(.BorderColor(color))
         return self
     }
 
     pub fn opacity(self, v: float) -> El {
-        self.props.opacity = some(v)
+        self.st.push(.Opacity(v))
         return self
     }
 
     // "pointer", "text", "grab", "not_allowed", ...
     pub fn cursor(self, c: str) -> El {
-        self.props.cursor = some(c)
+        self.st.push(.Cursor(c))
         return self
     }
 
     // ---- text (on `text` elements) ----
 
     pub fn color(self, c: str) -> El {
-        self.props.color = some(c)
+        self.st.push(.Color(c))
         return self
     }
 
     pub fn size(self, v: float) -> El {
-        self.props.font_size = some(v)
+        self.st.push(.FontSize(v))
         return self
     }
 
     pub fn weight(self, v: float) -> El {
-        self.props.font_weight = some(v)
+        self.st.push(.FontWeight(v))
         return self
     }
 
     pub fn line_height(self, v: float) -> El {
-        self.props.line_height = some(v)
+        self.st.push(.LineHeight(v))
         return self
     }
 
     pub fn italic(self) -> El {
-        self.props.italic = some(true)
+        self.st.push(.Italic)
         return self
     }
 
     pub fn mono(self) -> El {
-        self.props.mono = some(true)
+        self.st.push(.Mono)
         return self
     }
 
     // "start", "center", "end".
     pub fn text_align(self, a: str) -> El {
-        self.props.text_align = some(a)
+        self.st.push(.TextAlign(a))
         return self
     }
 
     pub fn wrap_text(self) -> El {
-        self.props.wrap_text = some(true)
+        self.st.push(.WrapText)
         return self
     }
 
     pub fn truncate(self) -> El {
-        self.props.truncate = some(true)
+        self.st.push(.Truncate)
         return self
     }
 
     pub fn max_lines(self, n: int) -> El {
-        self.props.max_lines = some(n)
+        self.st.push(.MaxLines(n))
         return self
     }
 
@@ -347,7 +348,8 @@ impl El {
 
     pub fn on_press(self, h: Handler) -> El {
         self.press = some(h)
-        self.props.on_press = some(true)
+        self.handlers = true
+        self.st.push(.OnPress)
         return self
     }
 
@@ -355,22 +357,23 @@ impl El {
     // *style*: a view keeps a `hovered` flag and renders another fill (`cx.hover_handler`).
     pub fn on_hover(self, f: fn(bool)) -> El {
         self.hover = some(f)
-        self.props.on_hover = some(true)
+        self.handlers = true
+        self.st.push(.OnHover)
         return self
     }
 
     pub fn disabled(self) -> El {
-        self.props.disabled = some(true)
+        self.st.push(.Disabled)
         return self
     }
 
     pub fn label(self, l: str) -> El {
-        self.props.label = some(l)
+        self.st.push(.Label(l))
         return self
     }
 
     pub fn test_id(self, id: str) -> El {
-        self.props.test_id = some(id)
+        self.st.push(.TestId(id))
         return self
     }
 }
@@ -492,8 +495,8 @@ impl Surface {
         self.press.clear()
         self.hover.clear()
         self.ops = []
-        root.props.w_full = some(true)
-        root.props.h_full = some(true)
+        root.st.push(.WFull)
+        root.st.push(.HFull)
         let mut line: str? = none
         if let some(o) = self.old {
             if o.kind == root.kind {
@@ -514,6 +517,9 @@ impl Surface {
 }
 
 fn register(e: El, s: Surface) {
+    if !e.handlers {
+        return
+    }
     if let some(h) = e.press {
         s.press[e.id] = h.run
     }
@@ -537,7 +543,7 @@ fn to_node(e: El) -> wire.Node {
     for c in e.children {
         kids.push(to_node(c))
     }
-    return wire.Node { id: e.id, kind: e.kind, key: e.key, props: e.props, children: kids }
+    return wire.Node { id: e.id, kind: e.kind, key: e.key, props: wire.to_props(e.st), children: kids }
 }
 
 // Ops that create a new subtree (detached; the caller attaches its root).
@@ -545,7 +551,7 @@ fn create_subtree(e: El, s: Surface) {
     e.id = s.next_id
     s.next_id += 1
     register(e, s)
-    s.ops.push(wire.op_create(wire.Node { id: e.id, kind: e.kind, key: e.key, props: e.props }))
+    s.ops.push(wire.op_create(wire.Node { id: e.id, kind: e.kind, key: e.key, props: wire.to_props(e.st) }))
     if e.children.len() > 0 {
         let ids: List[int] = []
         for c in e.children {
@@ -558,27 +564,39 @@ fn create_subtree(e: El, s: Surface) {
 
 // `n` (new) takes over the node of `o` (old): same id, and ops for what differs.
 fn diff_node(n: El, o: El, s: Surface) {
+    if n.key != o.key {
+        s.ops.push(wire.op_set_key(o.id, n.key))
+    }
+    diff_same(n, o, s)
+}
+
+// The same, for nodes already known to have the same kind and key.
+fn diff_same(n: El, o: El, s: Surface) {
     n.id = o.id
     register(n, s)
-    if n.key != o.key {
-        s.ops.push(wire.op_set_key(n.id, n.key))
-    }
-    if n.props != o.props {
-        let mut as_text = false
-        if n.kind == "text" {
-            // Only the text differs? (`o` is dropped after this, so it may be changed.)
-            o.props.text = n.props.text
-            as_text = n.props == o.props
-        }
-        if as_text {
-            s.ops.push(wire.op_set_text(n.id, n.props.text or ""))
+    if n.st != o.st {
+        if n.kind == "text" && only_text_differs(n.st, o.st) {
+            s.ops.push(wire.op_set_text(n.id, wire.text_of(n.st)))
         } else {
-            s.ops.push(wire.op_set_props(n.id, n.props))
+            s.ops.push(wire.op_set_props(n.id, wire.to_props(n.st)))
         }
     }
     if n.kind != "text" && n.kind != "spacer" {
         diff_children(n, o, s)
     }
+}
+
+// The two lists differ, but only in a `Text` entry (the common update of a label).
+fn only_text_differs(a: List[wire.Prop], b: List[wire.Prop]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] && !wire.both_text(a[i], b[i]) {
+            return false
+        }
+    }
+    return true
 }
 
 // How a child is matched: by its key, else by its position among the siblings.
@@ -607,7 +625,7 @@ fn diff_children(n: El, o: El, s: Surface) {
     let olds = o.children
     if same_shape(news, olds) {
         for i in 0..news.len() {
-            diff_node(news[i], olds[i], s)
+            diff_same(news[i], olds[i], s)
         }
         return
     }

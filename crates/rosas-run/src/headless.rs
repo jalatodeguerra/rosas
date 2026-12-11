@@ -109,11 +109,7 @@ impl Headless {
     }
 
     /// Steps until the retained tree satisfies `cond` (see `texts`).
-    pub fn wait_for(
-        &mut self,
-        what: &str,
-        cond: impl Fn(&Headless) -> bool,
-    ) -> Result<(), String> {
+    pub fn wait_for(&mut self, what: &str, cond: impl Fn(&Headless) -> bool) -> Result<(), String> {
         self.until(what, cond)
     }
 

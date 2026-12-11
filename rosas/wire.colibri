@@ -66,6 +66,257 @@ pub struct Props {
     @skip_none test_id: str? = none
 }
 
+// One property a builder set, in the order it was set. An element holds a list of these
+// (cheap to build and to compare); `to_props` folds the list into `Props` when it is encoded.
+pub enum Prop {
+    W(float)
+    H(float)
+    WFull
+    HFull
+    WFit
+    HFit
+    WFrac(float)
+    HFrac(float)
+    MinW(float)
+    MaxW(float)
+    MinH(float)
+    MaxH(float)
+    Grow(float)
+    Shrink(float)
+    Pad(float)
+    Px(float)
+    Py(float)
+    Pt(float)
+    Pr(float)
+    Pb(float)
+    Pl(float)
+    Mt(float)
+    Mr(float)
+    Mb(float)
+    Ml(float)
+    Gap(float)
+    FlexWrap
+    AlignItems(str)
+    Justify(str)
+    Absolute(float, float)
+    Fill(str)
+    Radius(float)
+    BorderWidth(float)
+    BorderColor(str)
+    Opacity(float)
+    Cursor(str)
+    Scroll(str)
+    Text(str)
+    FontSize(float)
+    FontWeight(float)
+    LineHeight(float)
+    Mono
+    Italic
+    Color(str)
+    TextAlign(str)
+    WrapText
+    Truncate
+    MaxLines(int)
+    OnPress
+    OnHover
+    Disabled
+    Label(str)
+    Role(str)
+    TestId(str)
+}
+
+pub fn to_props(st: List[Prop]) -> Props {
+    let mut p = Props {}
+    for s in st {
+        match s {
+            W(v) => {
+                p.w = some(v)
+            }
+            H(v) => {
+                p.h = some(v)
+            }
+            WFull => {
+                p.w_full = some(true)
+            }
+            HFull => {
+                p.h_full = some(true)
+            }
+            WFit => {
+                p.w_fit = some(true)
+            }
+            HFit => {
+                p.h_fit = some(true)
+            }
+            WFrac(v) => {
+                p.w_frac = some(v)
+            }
+            HFrac(v) => {
+                p.h_frac = some(v)
+            }
+            MinW(v) => {
+                p.min_w = some(v)
+            }
+            MaxW(v) => {
+                p.max_w = some(v)
+            }
+            MinH(v) => {
+                p.min_h = some(v)
+            }
+            MaxH(v) => {
+                p.max_h = some(v)
+            }
+            Grow(v) => {
+                p.grow = some(v)
+            }
+            Shrink(v) => {
+                p.shrink = some(v)
+            }
+            Pad(v) => {
+                p.pad = some(v)
+            }
+            Px(v) => {
+                p.px = some(v)
+            }
+            Py(v) => {
+                p.py = some(v)
+            }
+            Pt(v) => {
+                p.pt = some(v)
+            }
+            Pr(v) => {
+                p.pr = some(v)
+            }
+            Pb(v) => {
+                p.pb = some(v)
+            }
+            Pl(v) => {
+                p.pl = some(v)
+            }
+            Mt(v) => {
+                p.mt = some(v)
+            }
+            Mr(v) => {
+                p.mr = some(v)
+            }
+            Mb(v) => {
+                p.mb = some(v)
+            }
+            Ml(v) => {
+                p.ml = some(v)
+            }
+            Gap(v) => {
+                p.gap = some(v)
+            }
+            FlexWrap => {
+                p.flex_wrap = some(true)
+            }
+            AlignItems(v) => {
+                p.align_items = some(v)
+            }
+            Justify(v) => {
+                p.justify = some(v)
+            }
+            Absolute(x, y) => {
+                p.absolute = some([x, y])
+            }
+            Fill(v) => {
+                p.fill = some(v)
+            }
+            Radius(v) => {
+                p.radius = some(v)
+            }
+            BorderWidth(v) => {
+                p.border_width = some(v)
+            }
+            BorderColor(v) => {
+                p.border_color = some(v)
+            }
+            Opacity(v) => {
+                p.opacity = some(v)
+            }
+            Cursor(v) => {
+                p.cursor = some(v)
+            }
+            Scroll(v) => {
+                p.scroll = some(v)
+            }
+            Text(v) => {
+                p.text = some(v)
+            }
+            FontSize(v) => {
+                p.font_size = some(v)
+            }
+            FontWeight(v) => {
+                p.font_weight = some(v)
+            }
+            LineHeight(v) => {
+                p.line_height = some(v)
+            }
+            Mono => {
+                p.mono = some(true)
+            }
+            Italic => {
+                p.italic = some(true)
+            }
+            Color(v) => {
+                p.color = some(v)
+            }
+            TextAlign(v) => {
+                p.text_align = some(v)
+            }
+            WrapText => {
+                p.wrap_text = some(true)
+            }
+            Truncate => {
+                p.truncate = some(true)
+            }
+            MaxLines(v) => {
+                p.max_lines = some(v)
+            }
+            OnPress => {
+                p.on_press = some(true)
+            }
+            OnHover => {
+                p.on_hover = some(true)
+            }
+            Disabled => {
+                p.disabled = some(true)
+            }
+            Label(v) => {
+                p.label = some(v)
+            }
+            Role(v) => {
+                p.role = some(v)
+            }
+            TestId(v) => {
+                p.test_id = some(v)
+            }
+        }
+    }
+    return p
+}
+
+pub fn both_text(a: Prop, b: Prop) -> bool {
+    return match a {
+        Text(_) => match b {
+            Text(_) => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+// The text a `text` element shows (the last `Text` entry wins, as when the props are folded).
+pub fn text_of(st: List[Prop]) -> str {
+    let mut t = ""
+    for s in st {
+        if let Text(v) = s {
+            t = v
+        }
+    }
+    return t
+}
+
 pub struct Node {
     pub id: int
     pub kind: str

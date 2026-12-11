@@ -156,3 +156,91 @@ Rune was needed beyond its own `[patch.crates-io]` list (copied exactly, no
 Diffing/patches, `notify()` from child views and multiple windows, text input, focus, keyboard,
 themes, `colibri test` support, window title, a `.cbi` for `rosas_native`, anything on macOS.
 The CI workflow (Ubuntu and Windows) is written but unrun: it could not be tried from here.
+
+
+# M1 notes (core)
+
+## What was built
+
+- **Diff** (`rosas/lib.colibri`, `Surface`). `Surface.update(root)` returns the NDJSON line to
+  send: `replace_tree` on the first render (or if the root's kind changed, or after Rune refused a
+  patch: `Surface.reset`), otherwise one `{"cmd":"patch","ops":[...]}` with only the differences,
+  or nothing. Children are matched by `.key()`, else by index among their siblings, and only if
+  the kind is the same. A matched node keeps its Rune `NodeId`; a new one gets the next id from a
+  counter that never reuses ids. Ops used: `create` (+ `set_children` for a new subtree),
+  `set_text` (when only the text of a `text` node changed), `set_props` (whole prop set of a node
+  that changed), `set_key`, `remove` (recursive), `insert_child` (new children, when the kept
+  ones are still in order) and `set_children` (when kept children moved). Same count, kinds and
+  keys at each position takes a fast path with no lookup table.
+- **Handlers are routed by node id**, not by key: `press`/`hover` events carry `id`, and each
+  render refills `Surface.press`/`Surface.hover` from the nodes it visits. Keys are only for
+  identity among siblings and for tests, so two views may use the same key.
+- **Props are a list.** Builders push `wire.Prop` enum cases onto `El.st` (in the order called);
+  `wire.to_props` folds them into the `Props` struct only when a node is created or changed.
+  Comparing two lists of ~4 cases is about 5x cheaper than `==` on the 51-field `Props` struct
+  (2.1 us each), which was half of the diff. Cost: the same props set in a different order show as
+  a change (harmless, one `set_props`).
+- **Child views.** `gui.view(v)` makes a `view` element; before diffing, `resolve` replaces it by
+  `v.render(child_cx)` (recursively), and the result takes the element's key. Each child gets a
+  `Cx` with `parent`, `notify` walks up the chain. M1 re-renders the whole tree on any notify and
+  relies on the diff.
+- **Wake.** `rosas_native.wake()` pushes `Incoming::Wake` into the event channel (the channel now
+  carries `Incoming::{Rune(event), Wake}`); `next_event` returns `{"type":"wake"}` for it, and the
+  app loop just goes round and renders if `cx.dirty`. `Cx.notify` on the root calls it when the
+  flag goes from clean to dirty; a handler's notify causes one spurious wake (a no-op iteration).
+  Chosen over a `next_event` timeout because it needs no polling and no timer.
+- **Headless driver.** `Headless::advance(seconds)` advances the scheduler's *virtual* clock
+  (`Vm::tick(dt)`), so `wait(0.1)` in a test program is due after `advance(0.1)` with no real
+  sleeping. `commands()` returns what the program sent (`replace_tree` / `patch` with op kinds).
+  The one remaining real-time part is the hand-off from the wake to the blocked main fiber
+  (a pool thread), which `Headless::until` polls (see gap 4 of M0).
+
+## Numbers
+
+Same box (4 cores, noisy), release, `bench/tree` (1,981 nodes), mean of 50 runs after 3 warm-up
+runs, five separate runs shown as a range, typical value in brackets:
+
+| Step | Time |
+|---|---|
+| re-render, 1 node changed: build `El` tree | 2.4 to 3.9 ms (2.7) |
+| same: diff against the previous tree + encode the patch (70 bytes) | 3.3 to 5.5 ms (3.5) |
+| **same: Colibri side per frame (build + diff + encode)** | **6.1 to 9.4 ms (6.1)** |
+| same: Rune applies the patch (headless, no layout/paint) | 0.02 ms |
+| full render (`replace_tree`): build / assign ids + encode / Rune | 2.7 ms / 19 to 21 ms / 3.5 to 4.8 ms |
+
+The one-node re-render is down from about 13 ms (M0 sent the whole tree: 18 to 20 ms) to about
+6 ms, a little under the 8 ms target but not "well under": 2 ms of it is the user's `render`
+building 2,000 `El`s and 3.5 ms is the walk and compare of 2,000 nodes in the interpreter. The
+first full render got slower than M0 (about 21 ms against 12 to 14 ms) because the props are
+folded into structs at encode time now; it happens once. Ideas not done: skip a subtree whose
+view did not change (needs a `dirty` per view; M1 re-renders from the root), memoize `render` of
+child views, a native (Cranelift) tier.
+
+## Colibri gaps found in M1
+
+1. **`==`/`!=` on a wide struct is slow** (about 40 ns per field in the interpreter), so a flat
+   style struct of 51 optional fields cost 2.1 us per compare. Worked around with the enum list
+   above. A cheaper derived `Eq` (or a `Eq` that stops at the first difference and starts with the
+   fields most likely to differ) would help every diffing library.
+2. **No `Option` of a struct field can be flattened in JSON** (no `@flatten`), so props could not
+   be grouped (layout/text/paint) and still encode to Rune's flat `NodeProps`.
+3. **Still no downcast of an interface value** (M0 gap 1): `cx.handler(self, fn(c: Counter) ..)`
+   keeps the explicit `self`.
+4. **`ok` is a reserved word** even as a local variable name (`let ok = ...` is refused); small,
+   but it hit `ok`/`err` style names. Bare `}` in a plain string must be doubled too (`"]}}"`).
+5. **A host function that wakes a blocked `run_async` from another coroutine works**, but the
+   embedder still has no `Vm::wait_wake` (M0 gap 4), so the headless driver polls.
+
+## Rune: what limits the kit
+
+- **No image node** in `NodeKind` (`box`, `row`, `col`, `spacer`, `text`, `text_input`): images
+  are not possible through the embedding protocol at this rev.
+- **No hover/pressed style**: `NodeProps` has `on_hover` (an event) but no conditional fill. The
+  kit offers `on_hover(fn(bool))` + `cx.hover_handler` so a view can re-render another fill (one
+  `set_props` per change). The hover event path is not covered by a headless test (the headless
+  driver has no pointer-move helper that reports hover), only that Rune accepts `on_hover`.
+- `clip`, `corners`, `want_rect`, `focusable` and the text-input props exist in `NodeProps` but are
+  not in the kit yet (text input is M2).
+- `stack` is a plain `box` with `.absolute(x, y)` children; its default child flow is not checked
+  against a screenshot.
+- The M0 memo-key click bug still applies (headless clicks use `embed:m:<id>`).
