@@ -1,0 +1,92 @@
+// A small form: two single-line inputs, a multi-line one, a submit button and a shortcut.
+//
+//     cargo run -p rosas-run -- examples/form
+//
+// Tab moves between the fields; Enter in "Name" or "Email" and Ctrl+S anywhere save the entry;
+// "n" (with no field focused) starts a new one. Typing "n" into a field just types an n.
+import rosas as gui
+
+class Form {
+    name: str = ""
+    email: str = ""
+    notes: str = ""
+    saved: List[str] = []
+    error: str = ""
+}
+
+impl Form {
+    fn save(self) {
+        if self.name == "" {
+            self.error = "A name is needed."
+            return
+        }
+        self.saved.push("{self.name} <{self.email}> ({self.notes.len()} chars of notes)")
+        self.clear()
+    }
+
+    fn clear(self) {
+        self.name = ""
+        self.email = ""
+        self.notes = ""
+        self.error = ""
+    }
+}
+
+fn label(t: str) -> gui.El => gui.text(t).size(12).color("#9a9aa6")
+
+impl gui.View for Form {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let save = cx.handler(self, fn(f: Form) {
+            f.save()
+        })
+        let submit = cx.input_handler(self, fn(f: Form, t: str) {
+            f.save()
+        })
+        let entries = gui.col().key("entries").gap(2)
+        for e in self.saved {
+            entries.child(gui.text(e).size(13))
+        }
+        return gui.col().gap(6).pad(16).w_full()
+            .on_action("save", save)
+            .on_action("new_entry", cx.handler(self, fn(f: Form) {
+                f.clear()
+                cx.focus("name")
+            }))
+            .children([
+                gui.text("New contact").size(18).weight(600),
+                label("Name"),
+                gui.input().key("name").value(self.name).placeholder("Ada Lovelace")
+                    .on_input(cx.input_handler(self, fn(f: Form, t: str) {
+                        f.name = t
+                        f.error = ""
+                    }))
+                    .on_submit(submit),
+                label("Email"),
+                gui.input().key("email").value(self.email).placeholder("ada@example.org")
+                    .on_input(cx.input_handler(self, fn(f: Form, t: str) {
+                        f.email = t
+                    }))
+                    .on_submit(submit),
+                label("Notes (Enter makes a new line)"),
+                gui.textarea().key("notes").value(self.notes)
+                    .on_input(cx.input_handler(self, fn(f: Form, t: str) {
+                        f.notes = t
+                    })),
+                gui.text(self.error).key("error").color("#ff6b6b").size(13),
+                gui.row().gap(8).align("center").children([
+                    gui.button("Save (Ctrl+S)").key("save").on_press(save),
+                    gui.text("n: new entry").size(12).color("#9a9aa6"),
+                ]),
+                gui.text("Saved").size(14).weight(600).mt(8),
+                entries,
+            ])
+    }
+}
+
+fn main() {
+    let km = gui.keymap([
+        gui.bind("ctrl-s", "save"),
+        gui.bind("n", "new_entry"),
+    ])
+    gui.App.new().window("Form", Form {}).keymap(km).run()
+}

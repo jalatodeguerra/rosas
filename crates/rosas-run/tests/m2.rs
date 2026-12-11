@@ -359,3 +359,81 @@ fn scrolling_a_virtual_list_by_wheel_swaps_rows_in_small_patches() {
     assert!(run.commands().iter().all(|c| c.cmd == "patch"));
     run.close().unwrap();
 }
+
+#[test]
+fn focus_blur_and_clipboard_commands() {
+    let mut run = start("cmds");
+    assert_eq!(run.focused(), None);
+    run.press("focus-a").unwrap();
+    run.settle().unwrap();
+    assert_eq!(run.focused().as_deref(), Some("a"));
+    run.type_text("x").unwrap();
+    assert!(status(&run).ends_with("text=x"), "{}", status(&run));
+    run.press("blur").unwrap();
+    run.settle().unwrap();
+    assert_eq!(run.focused(), None);
+
+    // The element does not exist yet when the handler asks for focus: the command waits for the
+    // render that creates it.
+    assert!(run.node_by_key("b").is_none());
+    run.press("reveal").unwrap();
+    run.settle().unwrap();
+    assert_eq!(run.focused().as_deref(), Some("b"));
+
+    run.press("copy").unwrap();
+    run.settle().unwrap();
+    assert_eq!(run.clipboard_text().as_deref(), Some("from colibri"));
+    run.press("paste").unwrap();
+    run.settle().unwrap();
+    assert!(
+        status(&run).starts_with("clip=from colibri"),
+        "{}",
+        status(&run)
+    );
+    run.close().unwrap();
+}
+
+#[test]
+fn the_form_example_saves_with_enter_ctrl_s_and_the_button() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let form = root.join("../../examples/form");
+    let mut run = Headless::start(&form).expect("the form loads");
+    run.wait_sent(1).unwrap();
+    run.settle().unwrap();
+
+    // `n` with nothing focused starts a new entry and focuses "name".
+    run.key("n").unwrap();
+    assert_eq!(run.focused().as_deref(), Some("name"));
+    run.type_text("Ada nn").unwrap(); // the n's are typed, not taken as shortcuts
+    assert_eq!(run.input_value("name").as_deref(), Some("Ada nn"));
+    run.key("tab").unwrap();
+    assert_eq!(run.focused().as_deref(), Some("email"));
+    run.type_text("ada@x.org").unwrap();
+    run.key("tab").unwrap();
+    run.type_text("hi").unwrap();
+    run.key("enter").unwrap();
+    run.type_text("there").unwrap();
+    assert_eq!(run.input_value("notes").as_deref(), Some("hi\nthere"));
+
+    run.key("ctrl-s").unwrap();
+    assert!(
+        run.texts()
+            .contains(&"Ada nn <ada@x.org> (8 chars of notes)".to_string()),
+        "{:?}",
+        run.texts()
+    );
+    assert_eq!(run.input_value("name").as_deref(), Some(""));
+
+    // An empty name is refused; Enter in a single-line field saves.
+    run.press("save").unwrap();
+    assert!(run.texts().contains(&"A name is needed.".to_string()));
+    run.focus("name").unwrap();
+    run.type_text("Bo").unwrap();
+    run.key("enter").unwrap();
+    assert!(
+        run.texts().iter().any(|t| t.starts_with("Bo <> ")),
+        "{:?}",
+        run.texts()
+    );
+    run.close().unwrap();
+}

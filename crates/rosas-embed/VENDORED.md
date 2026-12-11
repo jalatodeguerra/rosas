@@ -18,23 +18,29 @@ Search for `ROSAS` in the sources for each spot.
 1. **Actions (keys).** `HostCommand::SetKeymap { bindings: [{keys, action, when?}] }` installs a
    Rune `Keymap` on the window (`Tx::set_keymap`). `NodeProps::actions: Vec<String>` lists the
    action ids a node handles (`El::on_action_id`); when Rune dispatches an action (it bubbles from
-   the focused node, or from the root when nothing has focus, and bare typing keys are never
-   taken from a focused text field) the first node listing it emits `EmbedEvent::Action`.
-   `PatchError::InvalidKeymap` for a binding Rune refuses.
+   the focused node, or from the root when nothing has focus) the first node listing it emits
+   `EmbedEvent::Action`. `PatchError::InvalidKeymap` for a binding Rune refuses. Two details in
+   `host.rs`/`view.rs`: `ctrl-s` is accepted as well as Rune's `ctrl+s` (`normalize_keys`), and
+   text inputs carry the key context `TextInput` while a binding whose first chord types a
+   character (`n`, `shift+a`, `/`) is guarded with `!TextInput` (Rune's keymap does not keep
+   such bindings from a focused field by itself, so `n` would eat the letter).
 2. **Drag.** `NodeProps::on_drag` (and `PropsPatch::on_drag`) installs `El::on_drag`;
    `EmbedEvent::Drag { phase: down|move|up, x, y, start_x, start_y, wx, wy, dx, dy, cancelled }`.
 3. **Scroll offsets.** `NodeProps::on_scroll` installs `El::on_scroll_offset`;
    `EmbedEvent::Scroll { x, y, max_x, max_y, viewport_w, viewport_h }`.
-4. **Clipboard.** `HostCommand::SetClipboard { text }`, `HostCommand::GetClipboard` (answer:
+4. **Multi-line Enter.** `NodeProps::newline_on_return` (store.rs, `TextEdit::
+   set_return_inserts_newline`): Enter makes a line break and Ctrl+Enter submits. Rune's
+   default for a multi-line field is the reverse.
+5. **Clipboard.** `HostCommand::SetClipboard { text }`, `HostCommand::GetClipboard` (answer:
    `EmbedEvent::Clipboard { text }`). `HeadlessEmbed` uses Rune's in-memory clipboard
    (`HeadlessEmbed::clipboard()`), never the OS one.
-5. **Memo key bug fix.** `view.rs` memoizes nodes without text inputs under the key
+6. **Memo key bug fix.** `view.rs` memoizes nodes without text inputs under the key
    `embed:m:<id>`, which makes Rune rename the element, so `Focus`, `ScrollTo`, `ScrollIntoView`,
    `WantRects`-by-key and `HeadlessEmbed::click_node` (which look for `embed:<id>`) found
    nothing. The memo now uses `embed:<id>` itself (the `NodeId::memo_key` helper is gone). The
    upstream test `counter_press_and_incremental_text_patch` had never passed at this rev; its
    "no commit on click" assertion is relaxed to "at most one" in `host_tests.rs`.
-6. **Build.** The `wasm` module and the wasm-only dependencies are dropped (the `wasm` feature
+7. **Build.** The `wasm` module and the wasm-only dependencies are dropped (the `wasm` feature
    stays declared and empty so the `cfg`s still compile); workspace lints are inlined.
 
 ## Updating

@@ -602,6 +602,9 @@ pub class Cx {
 }
 
 impl Cx {
+    // A root `Cx` that belongs to no window (for benchmarks and tests that call `render` directly).
+    pub fn new() -> Cx => Cx {}
+
     // A handler that gets the view back, so it never captures `self`:
     //     cx.handler(self, fn(c: Counter) { c.count += 1 })
     // Running it calls `notify`.
@@ -1306,6 +1309,12 @@ pub class VirtualList {
 
 impl VirtualList {
     pub fn new(key: str, row_h: float) -> VirtualList => VirtualList { key: key, row_h: row_h }
+
+    // Where the next `view` call assumes the list is scrolled to (points from the top).
+    pub fn set_offset(self, y: float) -> VirtualList {
+        self.offset = y
+        return self
+    }
 
     // The viewport height to assume until Rune reports it.
     pub fn viewport(self, h: float) -> VirtualList {
