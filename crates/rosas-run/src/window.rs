@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 
 use rosas_embed::EmbedOptions;
 
+use crate::HostOptions;
 use crate::native::{Backend, Counters, Incoming, Sink};
 
 /// Opens a window and runs the program at `path` until it ends or the window closes.
@@ -17,6 +18,17 @@ pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
 
 /// Like [`run`], with the initial window size in points.
 pub fn run_sized(path: &Path, title: &'static str, size: (f32, f32)) -> Result<(), String> {
+    run_with(path, title, size, &HostOptions::default())
+}
+
+/// Like [`run_sized`], with the program's arguments, environment and clock (see [`HostOptions`]).
+pub fn run_with(
+    path: &Path,
+    title: &'static str,
+    size: (f32, f32),
+    options: &HostOptions,
+) -> Result<(), String> {
+    let options = options.clone();
     let (app, handle) =
         rosas_embed::build_app(EmbedOptions::new().title(title).size(size.0, size.1));
     let (tx, rx) = mpsc::channel::<Incoming>();
@@ -37,7 +49,7 @@ pub fn run_sized(path: &Path, title: &'static str, size: (f32, f32)) -> Result<(
             // The `Vm` is built here, on this thread: it is `!Send`.
             let result = (|| {
                 let backend = Backend::new(Sink::Window(vm_handle.clone()), rx, tx, counters);
-                let mut vm = crate::load_vm(&path, backend).map_err(|e| e.to_string())?;
+                let mut vm = crate::load_vm(&path, backend, &options).map_err(|e| e.to_string())?;
                 vm.run_main().map_err(|e| e.to_string())?;
                 // Coroutines `main` started and did not wait for.
                 vm.run_event_loop().map_err(|e| e.to_string())

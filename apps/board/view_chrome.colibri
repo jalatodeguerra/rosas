@@ -1,0 +1,227 @@
+// The frame around the board: the sidebar with the boards, the top bar with tabs and search,
+// and the dialogs.
+
+import rosas as gui
+import rosas_kit as ui
+import model
+import state
+import widgets
+
+fn board_row(cx: gui.Cx, c: state.Ctl, i: int) -> gui.El {
+    let t = cx.theme()
+    let b = c.store.boards[i]
+    let on = i == c.active
+    let key = "board-{i}"
+    let hov = cx.get_flag("h:{key}")
+    let r = gui.row().key(key).h(32.0).shrink(0.0).px(8.0).gap(t.s2).align("center").radius(t.r_md).cursor("pointer")
+        .fill(if on { t.surface_active } else if hov { t.surface_hover } else { "#00000000" })
+    r.role("button").label(b.name).focusable(true)
+    let sq = gui.row().w(20.0).h(20.0).shrink(0.0).radius(5.0).fill(t.accent_soft).align("center").justify("center")
+    sq.child(gui.text(b.prefix[0..1]).size(t.t_xs).weight(700).color(t.accent_text))
+    r.child(sq)
+    r.child(gui.text(b.name).size(t.t_md).weight(if on { 600 } else { 500 }).color(if on { t.text } else { t.text_muted }).truncate().grow(1.0))
+    r.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    let pick = widgets.run(cx, fn() {
+        c.select_board(i)
+    })
+    r.on_press(pick)
+    r.on_action("ui.activate", pick)
+    return r
+}
+
+pub fn sidebar(cx: gui.Cx, c: state.Ctl) -> gui.El {
+    let t = cx.theme()
+    let s = gui.col().key("sidebar").w(232.0).h_full().shrink(0.0).fill(t.surface).px(t.s3).pt(t.s4).pb(t.s3).gap(t.s1)
+    let logo = gui.row().gap(t.s2).align("center").px(8.0).pb(t.s4)
+    let mark = gui.row().w(24.0).h(24.0).shrink(0.0).radius(7.0).fill(t.accent).align("center").justify("center")
+    mark.child(gui.text("R").size(t.t_md).weight(700).color(t.text_on_accent))
+    logo.child(mark)
+    logo.child(gui.text("Rosa's board").size(t.t_lg).weight(600).color(t.text))
+    s.child(logo)
+    let head = gui.row().px(8.0).align("center").h(26.0)
+    head.child(gui.text("BOARDS").size(t.t_xs).weight(600).color(t.text_faint).grow(1.0))
+    head.child(widgets.icon_btn(cx, "board-new", widgets.G_PLUS, "New board", fn() {
+        c.ask(state.Prompt { kind: "new_board", title: "New board", label: "Name", ok: "Create", value: "" })
+    }))
+    s.child(head)
+    for i in 0..c.store.boards.len() {
+        s.child(board_row(cx, c, i))
+    }
+    s.child(gui.spacer())
+    s.child(gui.col().gap(2.0).px(8.0).pb(t.s3).children([
+        gui.text("n  new card").size(t.t_xs).color(t.text_faint),
+        gui.text("/  search").size(t.t_xs).color(t.text_faint),
+        gui.text("arrows  move, enter  open").size(t.t_xs).color(t.text_faint),
+        gui.text("ctrl-s  save").size(t.t_xs).color(t.text_faint),
+    ]))
+    s.child(ui.divider(cx))
+    s.child(gui.row().px(8.0).pt(t.s3).align("center").children([
+        gui.text("Dark mode").size(t.t_md).color(t.text_muted).grow(1.0),
+        ui.switch(cx, "", c.dark(), cx.bool_handler(c, fn(cc: state.Ctl, on: bool) {
+            cc.set_dark(on)
+        })).key("theme"),
+    ]))
+    return s
+}
+
+fn search_box(cx: gui.Cx, c: state.Ctl) -> gui.El {
+    let t = cx.theme()
+    let focused = cx.get_flag("f:search")
+    let box = gui.row().key("search-box").w(280.0).h(t.h_md).shrink(0.0).px(10.0).gap(8.0).align("center").radius(t.r_md)
+        .fill(t.surface).border(1.0, if focused { t.focus_ring } else { t.border_strong })
+    box.child(gui.text(widgets.G_SEARCH).size(18.0).color(t.text_faint))
+    let inp = gui.input().key("search").value(c.search).placeholder("Search cards").label("Search cards")
+        .on_input(cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+            cc.search = s
+            cc.list.set_offset(0.0)
+        }))
+        .on_focus(fn(f: bool) {
+            cx.set_flag("f:search", f)
+        })
+    inp.fill("#00000000").border(0.0, "#00000000").px(0.0).py(0.0).color(t.text).size(t.t_md).grow(1.0)
+    box.child(inp)
+    if c.search != "" {
+        box.child(widgets.icon_btn(cx, "search-clear", widgets.G_CLOSE, "Clear search", fn() {
+            c.search = ""
+        }))
+    } else {
+        let k = gui.row().w(18.0).h(18.0).radius(4.0).border(1.0, t.border_strong).align("center").justify("center")
+        k.child(gui.text("/").size(t.t_xs).color(t.text_faint))
+        box.child(k)
+    }
+    return box
+}
+
+pub fn topbar(cx: gui.Cx, c: state.Ctl) -> gui.El {
+    let t = cx.theme()
+    let b = c.board()
+    let bar = gui.row().key("topbar").h(64.0).shrink(0.0).px(t.s5).gap(t.s4).align("center")
+    bar.child(gui.text(b.name).key("board-title").size(t.t_xl).weight(600).color(t.text).truncate().shrink(1.0))
+    bar.child(ui.badge(cx, b.prefix).key("board-prefix"))
+    bar.child(ui.tabs(cx, ["Board", "List"], if c.view == "list" { 1 } else { 0 }, cx.int_handler(c, fn(cc: state.Ctl, i: int) {
+        cc.set_view(if i == 1 { "list" } else { "board" })
+        // A click leaves the tab focused, where Enter would press it again; the kit moves the
+        // focus to the next tab itself after this when the arrow keys were used.
+        cx.blur()
+    })).key("view-tabs").mt(t.s3))
+    bar.child(gui.spacer())
+    bar.child(gui.text(if c.dirty { "Saving..." } else { "Saved" }).key("save-state").size(t.t_sm).color(t.text_faint))
+    bar.child(search_box(cx, c))
+    bar.child(ui.button(cx, "New card").primary().key("new-card").on_press(widgets.run(cx, fn() {
+        c.composer = if c.sel != 0 { c.board().find(c.sel).expect("selected card").col } else { 0 }
+        c.draft = ""
+        if c.view == "list" {
+            c.set_view("board")
+        }
+        cx.focus("composer-input")
+    })))
+    bar.child(ui.menu(cx, "Board", [
+        ui.menu_item("Rename board", fn() {
+            c.ask(state.Prompt { kind: "rename_board", title: "Rename board", label: "Name", ok: "Rename", value: b.name })
+        }),
+        ui.menu_item("Add column", fn() {
+            c.ask(state.Prompt { kind: "add_column", title: "Add column", label: "Name", ok: "Add", value: "" })
+        }),
+        ui.menu_separator(),
+        ui.menu_danger("Delete board", fn() {
+            c.ask_confirm("board", 0)
+        }),
+    ]).ghost().key("board-menu"))
+    return bar
+}
+
+// The column menu and the text and confirm dialogs. Call once per render.
+pub fn overlays(cx: gui.Cx, c: state.Ctl) {
+    let t = cx.theme()
+    let b = c.board()
+    // Column menu.
+    let mut ci = -1
+    for i in 0..b.columns.len() {
+        if c.menu == "col-{i}" {
+            ci = i
+        }
+    }
+    let n = b.columns.len()
+    ui.popup_menu(cx, "colmenu", ci >= 0, c.menu_x, c.menu_y, if ci < 0 { [] } else { [
+        ui.menu_item("Rename column", fn() {
+            c.ask(state.Prompt { kind: "rename_column", title: "Rename column", label: "Name", ok: "Rename", value: b.columns[ci].name, arg: ci })
+        }),
+        if ci > 0 { ui.menu_item("Move left", fn() {
+            c.move_column(ci, ci - 1)
+        }) } else { ui.menu_disabled("Move left") },
+        if ci < n - 1 { ui.menu_item("Move right", fn() {
+            c.move_column(ci, ci + 1)
+        }) } else { ui.menu_disabled("Move right") },
+        ui.menu_separator(),
+        if n > 1 { ui.menu_danger("Delete column", fn() {
+            c.ask_confirm("column", ci)
+        }) } else { ui.menu_disabled("Delete column") },
+    ] }, widgets.run(cx, fn() {
+        c.menu = ""
+    }).run)
+
+    // The text prompt.
+    let open = if let some(p) = c.prompt { true } else { false }
+    let p = c.prompt or state.Prompt { kind: "", title: "", label: "", ok: "", value: "" }
+    let submit = fn(s: str) {
+        c.answer(s)
+    }
+    let fresh = open && c.prompt_fresh
+    if fresh {
+        c.prompt_fresh = false
+        cx.put_str("prompt.value", p.value)
+    }
+    let body = widgets.line_input(cx, "prompt-input", cx.get_str("prompt.value", ""), p.label, fn(s: str) {
+        cx.put_str("prompt.value", s)
+        cx.notify()
+    }, fn(s: str) {
+        submit(s)
+    })
+    ui.dialog(cx, "prompt", open, p.title, body, gui.row().gap(t.s2).children([
+        ui.button(cx, "Cancel").key("prompt-cancel").on_press(widgets.run(cx, fn() {
+            c.cancel_prompt()
+        })),
+        ui.button(cx, p.ok).primary().key("prompt-ok").on_press(widgets.run(cx, fn() {
+            submit(cx.get_str("prompt.value", ""))
+        })),
+    ]), widgets.run(cx, fn() {
+        c.cancel_prompt()
+    }).run)
+    if fresh {
+        // After the dialog's own focus move (it focuses its card), so the field wins.
+        cx.focus("prompt-input")
+    }
+
+    // Confirmations.
+    let mut title = ""
+    let mut text = ""
+    let mut okl = "Delete"
+    if c.confirm == "card" {
+        title = "Delete this card?"
+        if let some(card) = c.card(c.confirm_arg) {
+            text = "{b.key_of(card.id)} \"{card.title}\" and its comments are removed. This cannot be undone."
+        }
+    } else if c.confirm == "board" {
+        title = "Delete this board?"
+        text = "\"{b.name}\" and its {b.card_count()} cards are removed. This cannot be undone."
+        okl = "Delete board"
+    } else if c.confirm == "column" {
+        title = "Delete this column?"
+        if c.confirm_arg >= 0 && c.confirm_arg < b.columns.len() {
+            text = "The cards in \"{b.columns[c.confirm_arg].name}\" move to the column next to it."
+        }
+        okl = "Delete column"
+    }
+    ui.dialog(cx, "confirm", c.confirm != "", title, ui.muted(cx, text), gui.row().gap(t.s2).children([
+        ui.button(cx, "Cancel").key("confirm-cancel").on_press(widgets.run(cx, fn() {
+            c.confirm = ""
+        })),
+        ui.button(cx, okl).danger().key("confirm-ok").on_press(widgets.run(cx, fn() {
+            c.do_confirm()
+        })),
+    ]), widgets.run(cx, fn() {
+        c.confirm = ""
+    }).run)
+}

@@ -1,0 +1,784 @@
+// The app's state and what can be done to it. No elements are built here: the view modules read
+// this class and call its methods from their handlers.
+
+import rosas as gui
+import rosas_kit as ui
+import model
+import store
+
+// A pending text dialog: "new_board", "rename_board", "add_column" or "rename_column".
+pub struct Prompt {
+    pub kind: str
+    pub title: str
+    pub label: str
+    pub ok: str
+    pub value: str
+    pub arg: int = 0
+}
+
+// A card shown in the list view: the card with the index of the column it is in.
+pub struct Row {
+    pub card: model.Card
+    pub col: int
+}
+
+// A drag in progress. `card` is set from the press; `active` once the pointer has moved. The
+// target is a column index and a position among that column's other cards.
+pub class DragState {
+    card: int = 0
+    active: bool = false
+    from_col: int = -1
+    col: int = -1
+    at: int = 0
+    wx: float = 0.0
+    wy: float = 0.0
+    grab_x: float = 0.0
+    grab_y: float = 0.0
+    w: float = 248.0
+    h: float = 60.0
+    gen: int = 0
+    // The card rectangles when the drag began: moving the placeholder shifts the cards below
+    // it, and the target must not depend on that.
+    frozen: Map[int, gui.Rect] = Map[int, gui.Rect]()
+    scroll0: Map[str, float] = Map[str, float]()
+}
+
+pub class Ctl {
+    store: store.Store
+    cx: gui.Cx? = none
+    active: int = 0
+    view: str = "board"
+    open_id: int = 0
+    sel: int = 0
+    search: str = ""
+    composer: int = -1
+    draft: str = ""
+    prompt: Prompt? = none
+    prompt_fresh: bool = false
+    confirm: str = ""
+    confirm_arg: int = 0
+    menu: str = ""
+    menu_x: float = 0.0
+    menu_y: float = 0.0
+    toasts: ui.Toasts = ui.Toasts.new()
+    gen: int = 0
+    dirty: bool = false
+    sort_key: str = "key"
+    sort_desc: bool = false
+    list: gui.VirtualList = gui.VirtualList.new("rows", 44.0)
+    drag: DragState = DragState {}
+    rects: Map[int, gui.Rect] = Map[int, gui.Rect]()
+    col_rects: Map[int, gui.Rect] = Map[int, gui.Rect]()
+    scrolls: Map[str, float] = Map[str, float]()
+    anchors: Map[str, gui.Rect] = Map[str, gui.Rect]()
+    due_draft: str = ""
+    due_card: int = 0
+    check_draft: str = ""
+    comment_draft: str = ""
+    focus_title: bool = false
+    renders: int = 0
+}
+
+pub fn open_store() -> Ctl {
+    let s = store.Store.open(store.data_dir())
+    let c = Ctl { store: s }
+    c.view = if s.settings.view == "list" { "list" } else { "board" }
+    for i in 0..s.boards.len() {
+        if s.boards[i].id == s.settings.board {
+            c.active = i
+        }
+    }
+    return c
+}
+
+impl Ctl {
+    // A dialog or menu is open: the window-wide keys (n, arrows, Enter) leave the board alone.
+    pub fn modal(self) -> bool => self.prompt != none || self.confirm != "" || self.menu != ""
+
+    pub fn board(self) -> model.Board => self.store.boards[self.active]
+
+    pub fn dark(self) -> bool => self.store.settings.theme == "dark"
+
+    fn notify(self) {
+        if let some(cx) = self.cx {
+            cx.notify()
+        }
+    }
+
+    // ---- saving ----
+
+    // Something in the board changed: save it once the user pauses for 0.6 s.
+    pub fn touch(self) {
+        self.dirty = true
+        self.gen += 1
+        let g = self.gen
+        go fn() {
+            wait(0.6)
+            if self.gen == g {
+                self.flush()
+            }
+        }()
+        self.notify()
+    }
+
+    // Writes the board now (Ctrl+S, and what the debounce calls).
+    pub fn flush(self) {
+        self.gen += 1
+        if !self.dirty {
+            self.notify()
+            return
+        }
+        self.dirty = false
+        self.store.save_board(self.board()) or |e| {
+            self.dirty = true
+            if let some(cx) = self.cx {
+                self.toasts.show(cx, "Could not save: {e}", "danger", 6.0)
+            }
+        }
+        self.notify()
+    }
+
+    pub fn save_settings(self) {
+        self.store.save_settings() or |e| {
+            if let some(cx) = self.cx {
+                self.toasts.show(cx, "Could not save settings: {e}", "danger", 6.0)
+            }
+        }
+    }
+
+    // ---- boards ----
+
+    pub fn select_board(self, i: int) {
+        if i < 0 || i >= self.store.boards.len() || i == self.active {
+            return
+        }
+        self.flush()
+        self.active = i
+        self.close_panel()
+        self.sel = 0
+        self.composer = -1
+        self.store.settings.board = self.board().id
+        self.save_settings()
+        self.notify()
+    }
+
+    pub fn add_board(self, name: str) {
+        self.flush()
+        let id = self.store.fresh_id(name)
+        let mut b = model.Board { id: id, name: name, prefix: model.prefix_of(name) }
+        for n in ["To do", "In progress", "Done"] {
+            b.add_column(n)
+        }
+        b.labels = self.board().labels
+        b.people = self.board().people
+        self.store.boards.push(b)
+        self.dirty = true
+        self.active = self.store.boards.len() - 1
+        self.close_panel()
+        self.store.settings.board = id
+        self.save_settings()
+        self.flush()
+    }
+
+    pub fn rename_board(self, name: str) {
+        self.store.boards[self.active].name = name
+        self.touch()
+    }
+
+    pub fn delete_board(self) {
+        if self.store.boards.len() <= 1 {
+            return
+        }
+        let id = self.board().id
+        self.store.boards.remove(self.active)
+        self.store.delete_board(id)
+        self.active = 0
+        self.close_panel()
+        self.sel = 0
+        self.store.settings.board = self.board().id
+        self.save_settings()
+        self.notify()
+    }
+
+    // ---- columns ----
+
+    pub fn add_column(self, name: str) {
+        self.store.boards[self.active].add_column(name)
+        self.touch()
+    }
+
+    pub fn rename_column(self, ci: int, name: str) {
+        self.board().columns[ci].name = name
+        self.touch()
+    }
+
+    pub fn remove_column(self, ci: int) {
+        if self.board().remove_column(ci) {
+            self.composer = -1
+            self.touch()
+        }
+    }
+
+    pub fn move_column(self, ci: int, to: int) {
+        if self.board().move_column(ci, to) {
+            self.touch()
+        }
+    }
+
+    // ---- cards ----
+
+    pub fn new_card(self, ci: int, title: str) -> int {
+        let id = self.store.boards[self.active].add_card(ci, title)
+        self.sel = id
+        self.touch()
+        return id
+    }
+
+    pub fn card(self, id: int) -> model.Card? => self.board().card(id)
+
+    pub fn open_card(self, id: int) {
+        if let some(c) = self.card(id) {
+            self.open_id = id
+            self.sel = id
+            self.due_card = id
+            self.due_draft = c.due
+            self.check_draft = ""
+            self.comment_draft = ""
+            self.notify()
+        }
+    }
+
+    pub fn close_panel(self) {
+        self.open_id = 0
+        self.notify()
+    }
+
+    pub fn delete_card(self, id: int) {
+        if self.open_id == id {
+            self.open_id = 0
+        }
+        // The selection moves to a neighbour, so the keyboard keeps its place.
+        if self.sel == id {
+            let order = self.visible_ids()
+            let mut at = -1
+            for i in 0..order.len() {
+                if order[i] == id {
+                    at = i
+                }
+            }
+            self.sel = 0
+            if at >= 0 && order.len() > 1 {
+                self.sel = if at + 1 < order.len() { order[at + 1] } else { order[at - 1] }
+            }
+        }
+        self.board().delete_card(id)
+        self.touch()
+    }
+
+    pub fn set_title(self, id: int, t: str) {
+        if let some(s) = self.board().find(id) {
+            self.board().columns[s.col].cards[s.at].title = t
+            self.touch()
+        }
+    }
+
+    pub fn set_desc(self, id: int, t: str) {
+        if let some(s) = self.board().find(id) {
+            self.board().columns[s.col].cards[s.at].desc = t
+            self.touch()
+        }
+    }
+
+    pub fn set_assignee(self, id: int, who: str) {
+        if let some(s) = self.board().find(id) {
+            self.board().columns[s.col].cards[s.at].assignee = who
+            self.touch()
+        }
+    }
+
+    pub fn set_due(self, id: int, due: str) {
+        if let some(s) = self.board().find(id) {
+            self.board().columns[s.col].cards[s.at].due = due
+            self.touch()
+        }
+    }
+
+    pub fn toggle_label(self, id: int, label: str) {
+        if let some(s) = self.board().find(id) {
+            let have = self.board().columns[s.col].cards[s.at].labels
+            let keep: List[str] = []
+            let mut found = false
+            for l in have {
+                if l == label {
+                    found = true
+                } else {
+                    keep.push(l)
+                }
+            }
+            if !found {
+                keep.push(label)
+            }
+            // Labels keep the board's order, so two cards with the same labels look alike.
+            let ordered: List[str] = []
+            for l in self.board().labels {
+                for k in keep {
+                    if k == l.id {
+                        ordered.push(k)
+                    }
+                }
+            }
+            self.board().columns[s.col].cards[s.at].labels = ordered
+            self.touch()
+        }
+    }
+
+    // Moves the card to column `ci` (the end of it): the status select of the panel.
+    pub fn set_status(self, id: int, ci: int) {
+        if let some(s) = self.board().find(id) {
+            if s.col != ci {
+                let n = self.board().columns[ci].cards.len()
+                self.board().move_card(id, ci, n)
+                self.touch()
+            }
+        }
+    }
+
+    pub fn add_check(self, id: int, text: str) {
+        if let some(s) = self.board().find(id) {
+            if text.trim() != "" {
+                self.board().columns[s.col].cards[s.at].checks.push(model.Check { text: text.trim() })
+                self.touch()
+            }
+        }
+    }
+
+    pub fn toggle_check(self, id: int, i: int) {
+        if let some(s) = self.board().find(id) {
+            let c = self.board().columns[s.col].cards[s.at].checks[i]
+            self.board().columns[s.col].cards[s.at].checks[i] = model.Check { text: c.text, done: !c.done }
+            self.touch()
+        }
+    }
+
+    pub fn remove_check(self, id: int, i: int) {
+        if let some(s) = self.board().find(id) {
+            self.board().columns[s.col].cards[s.at].checks.remove(i)
+            self.touch()
+        }
+    }
+
+    pub fn add_comment(self, id: int, text: str) {
+        if let some(s) = self.board().find(id) {
+            if text.trim() != "" {
+                let who = self.store.settings.user
+                self.board().columns[s.col].cards[s.at].comments.push(model.Comment { author: who, text: text.trim(), at: model.now_unix() })
+                self.touch()
+            }
+        }
+    }
+
+    // ---- what is on screen ----
+
+    pub fn shown(self, c: model.Card) -> bool => self.board().matches(c, self.search)
+
+    // The ids of the cards the board view shows, column by column, top to bottom.
+    pub fn visible_ids(self) -> List[int] {
+        let ids: List[int] = []
+        if self.view == "list" {
+            for r in self.rows() {
+                ids.push(r.card.id)
+            }
+            return ids
+        }
+        for col in self.board().columns {
+            for c in col.cards {
+                if self.shown(c) {
+                    ids.push(c.id)
+                }
+            }
+        }
+        return ids
+    }
+
+    // Every matching card, sorted by `sort_key`: "key", "title", "status", "due".
+    pub fn rows(self) -> List[Row] {
+        let out: List[Row] = []
+        let b = self.board()
+        for ci in 0..b.columns.len() {
+            for c in b.columns[ci].cards {
+                if self.shown(c) {
+                    out.push(Row { card: c, col: ci })
+                }
+            }
+        }
+        let k = self.sort_key
+        let dir = if self.sort_desc { -1 } else { 1 }
+        out.sort_by(fn(a: Row, b2: Row) -> int {
+            let mut r = 0
+            if k == "title" {
+                r = compare(a.card.title.to_lower(), b2.card.title.to_lower())
+            } else if k == "status" {
+                r = compare(a.col, b2.col)
+            } else if k == "due" {
+                // Cards with no date go last either way.
+                if a.card.due == "" && b2.card.due == "" {
+                    r = 0
+                } else if a.card.due == "" {
+                    return 1
+                } else if b2.card.due == "" {
+                    return -1
+                } else {
+                    r = compare(a.card.due, b2.card.due)
+                }
+            } else {
+                r = compare(a.card.id, b2.card.id)
+            }
+            if r == 0 {
+                r = compare(a.card.id, b2.card.id)
+            }
+            return r * dir
+        })
+        return out
+    }
+
+    pub fn sort_by(self, key: str) {
+        if self.sort_key == key {
+            self.sort_desc = !self.sort_desc
+        } else {
+            self.sort_key = key
+            self.sort_desc = false
+        }
+        self.notify()
+    }
+
+    pub fn set_view(self, v: str) {
+        self.view = v
+        self.store.settings.view = v
+        self.save_settings()
+        self.notify()
+    }
+
+    pub fn set_dark(self, on: bool) {
+        self.store.settings.theme = if on { "dark" } else { "light" }
+        self.save_settings()
+        if let some(cx) = self.cx {
+            cx.set_theme(if on { gui.Theme.dark() } else { gui.Theme.light() })
+        }
+    }
+
+    // ---- keyboard selection ----
+
+    // Moves the selection one card: dy up/down within a column (or the list), dx between columns.
+    pub fn move_sel(self, dx: int, dy: int) {
+        let b = self.board()
+        if self.view == "list" {
+            let ids = self.visible_ids()
+            if ids.len() == 0 {
+                return
+            }
+            let mut at = -1
+            for i in 0..ids.len() {
+                if ids[i] == self.sel {
+                    at = i
+                }
+            }
+            let next = if at < 0 { 0 } else { clamp(at + dy, 0, ids.len() - 1) }
+            self.sel = ids[next]
+            self.reveal_in_list(next)
+            self.follow()
+            self.notify()
+            return
+        }
+        // Board: find the selected card's place among the visible cards of its column.
+        let mut ci = 0
+        let mut k = 0
+        let mut found = false
+        for c in 0..b.columns.len() {
+            let mut n = 0
+            for card in b.columns[c].cards {
+                if !self.shown(card) {
+                    continue
+                }
+                if card.id == self.sel {
+                    ci = c
+                    k = n
+                    found = true
+                }
+                n += 1
+            }
+        }
+        if !found {
+            // Nothing selected yet: the first visible card.
+            let ids = self.visible_ids()
+            if ids.len() > 0 {
+                self.sel = ids[0]
+                self.notify()
+            }
+            return
+        }
+        let mut tc = ci
+        let mut tk = k + dy
+        if dx != 0 {
+            // The next column to that side that has a visible card.
+            let mut c = ci + dx
+            while c >= 0 && c < b.columns.len() {
+                if self.column_ids(c).len() > 0 {
+                    tc = c
+                    tk = k
+                    break
+                }
+                c += dx
+            }
+        }
+        let ids = self.column_ids(tc)
+        if ids.len() == 0 {
+            return
+        }
+        self.sel = ids[clamp(tk, 0, ids.len() - 1)]
+        if let some(cx) = self.cx {
+            cx.scroll_into_view("card-{self.sel}")
+        }
+        self.follow()
+        self.notify()
+    }
+
+    // With the panel open, the selection carries it along: arrows browse cards.
+    fn follow(self) {
+        if self.open_id != 0 && self.sel != 0 && self.sel != self.open_id {
+            self.open_card(self.sel)
+        }
+    }
+
+    // The ids of the visible cards of column `ci`.
+    pub fn column_ids(self, ci: int) -> List[int] {
+        let ids: List[int] = []
+        for c in self.board().columns[ci].cards {
+            if self.shown(c) {
+                ids.push(c.id)
+            }
+        }
+        return ids
+    }
+
+    fn reveal_in_list(self, row: int) {
+        let top = float(row) * 44.0
+        let off = self.list.scrolled()
+        let vh = self.list.viewport_h()
+        if top < off {
+            self.list.scroll_to_row(self.cx.expect("rendered"), row)
+        } else if top + 44.0 > off + vh {
+            self.list.scroll_to_row(self.cx.expect("rendered"), row - int(vh / 44.0) + 1)
+        }
+    }
+
+    // ---- prompts and confirmations ----
+
+    pub fn ask(self, p: Prompt) {
+        self.prompt = some(p)
+        self.prompt_fresh = true
+        self.notify()
+    }
+
+    pub fn answer(self, value: str) {
+        let v = value.trim()
+        if let some(p) = self.prompt {
+            self.prompt = none
+            if v == "" {
+                self.notify()
+                return
+            }
+            if p.kind == "new_board" {
+                self.add_board(v)
+            } else if p.kind == "rename_board" {
+                self.rename_board(v)
+            } else if p.kind == "add_column" {
+                self.add_column(v)
+            } else if p.kind == "rename_column" {
+                self.rename_column(p.arg, v)
+            }
+        }
+        self.notify()
+    }
+
+    pub fn cancel_prompt(self) {
+        self.prompt = none
+        self.notify()
+    }
+
+    pub fn ask_confirm(self, what: str, arg: int) {
+        self.confirm = what
+        self.confirm_arg = arg
+        self.notify()
+    }
+
+    pub fn do_confirm(self) {
+        let what = self.confirm
+        let arg = self.confirm_arg
+        self.confirm = ""
+        if what == "card" {
+            self.delete_card(arg)
+        } else if what == "board" {
+            self.delete_board()
+        } else if what == "column" {
+            self.remove_column(arg)
+        }
+        self.notify()
+    }
+
+    // ---- drag and drop ----
+
+    pub fn drag_cards_scrolled(self, col_id: int) -> float => self.scrolls.get("colbody-{col_id}") or 0.0
+
+    // A card's rectangle as it was when the drag began, moved by how far its column has scrolled
+    // since.
+    fn drag_rect(self, id: int, col_id: int) -> gui.Rect? {
+        if let some(r) = self.drag.frozen.get(id) {
+            let key = "colbody-{col_id}"
+            let moved = (self.drag.scroll0.get(key) or 0.0) - (self.scrolls.get(key) or 0.0)
+            return some(gui.Rect { x: r.x, y: r.y + moved, w: r.w, h: r.h })
+        }
+        return none
+    }
+
+    pub fn drag_event(self, id: int, d: gui.Drag) {
+        let dr = self.drag
+        if d.is_down() {
+            dr.card = id
+            dr.active = false
+            return
+        }
+        if dr.card != id {
+            return
+        }
+        if d.is_move() {
+            if !dr.active {
+                self.drag_begin(id, d)
+            }
+            dr.wx = d.wx
+            dr.wy = d.wy
+            self.drag_target()
+            return
+        }
+        if d.is_up() {
+            let was = dr.active
+            let (col, at) = (dr.col, dr.at)
+            dr.active = false
+            dr.card = 0
+            dr.col = -1
+            dr.gen += 1
+            if was && !d.cancelled && col >= 0 {
+                self.board().move_card(id, col, at)
+                self.sel = id
+                self.touch()
+            }
+        }
+    }
+
+    fn drag_begin(self, id: int, d: gui.Drag) {
+        let dr = self.drag
+        dr.active = true
+        dr.gen += 1
+        dr.grab_x = d.start_x
+        dr.grab_y = d.start_y
+        dr.frozen.clear()
+        for (k, r) in self.rects {
+            dr.frozen[k] = r
+        }
+        dr.scroll0.clear()
+        for (k, v) in self.scrolls {
+            dr.scroll0[k] = v
+        }
+        if let some(r) = self.rects.get(id) {
+            dr.w = r.w
+            dr.h = r.h
+        }
+        if let some(s) = self.board().find(id) {
+            dr.from_col = s.col
+        }
+        self.sel = id
+        let g = dr.gen
+        if let some(cx) = self.cx {
+            // Keeps scrolling while the pointer rests near an edge of the board or a column.
+            go fn() {
+                while self.drag.active && self.drag.gen == g {
+                    wait(0.03)
+                    self.autoscroll()
+                }
+            }()
+        }
+    }
+
+    // Which column and position the pointer is over.
+    fn drag_target(self) {
+        let dr = self.drag
+        let b = self.board()
+        dr.col = -1
+        for ci in 0..b.columns.len() {
+            let col = b.columns[ci]
+            if let some(r) = self.col_rects.get(col.id) {
+                if dr.wx >= r.x && dr.wx < r.x + r.w && dr.wy >= r.y && dr.wy < r.y + r.h {
+                    dr.col = ci
+                    let mut at = 0
+                    for c in col.cards {
+                        if c.id == dr.card || !self.shown(c) {
+                            continue
+                        }
+                        if let some(cr) = self.drag_rect(c.id, col.id) {
+                            if cr.y + cr.h / 2.0 < dr.wy {
+                                at += 1
+                            }
+                        }
+                    }
+                    // `at` counted visible cards; with a filter on, dragging is off, so it is
+                    // also the index in the column.
+                    dr.at = at
+                }
+            }
+        }
+    }
+
+    fn autoscroll(self) {
+        let dr = self.drag
+        let cx = self.cx.expect("rendered")
+        let b = self.board()
+        // Horizontal, on the board.
+        if let some(br) = self.anchors.get("board") {
+            let x = self.scrolls.get("board") or 0.0
+            if dr.wx < br.x + 48.0 && x > 0.0 {
+                let nx = if x - 18.0 < 0.0 { 0.0 } else { x - 18.0 }
+                self.scrolls["board"] = nx
+                cx.scroll_to_now("board", nx, 0.0)
+            } else if dr.wx > br.x + br.w - 48.0 {
+                self.scrolls["board"] = x + 18.0
+                cx.scroll_to_now("board", x + 18.0, 0.0)
+            }
+        }
+        if dr.col >= 0 {
+            let col = b.columns[dr.col]
+            if let some(r) = self.col_rects.get(col.id) {
+                let key = "colbody-{col.id}"
+                let y = self.scrolls.get(key) or 0.0
+                if dr.wy < r.y + 90.0 && y > 0.0 {
+                    let ny = if y - 16.0 < 0.0 { 0.0 } else { y - 16.0 }
+                    self.scrolls[key] = ny
+                    cx.scroll_to_now(key, 0.0, ny)
+                } else if dr.wy > r.y + r.h - 60.0 {
+                    self.scrolls[key] = y + 16.0
+                    cx.scroll_to_now(key, 0.0, y + 16.0)
+                }
+            }
+        }
+        self.drag_target()
+        cx.notify()
+    }
+}
+
+pub fn clamp(v: int, lo: int, hi: int) -> int {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}

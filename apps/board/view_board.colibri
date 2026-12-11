@@ -1,0 +1,254 @@
+// The board view: a row of columns that scrolls sideways, each a list of cards that scrolls
+// up and down, and drag and drop between and within them.
+
+import rosas as gui
+import rosas_kit as ui
+import model
+import state
+import widgets
+
+pub const COL_W = 272.0
+
+// One card. `ghost` is the copy that follows the pointer while dragging.
+pub fn card_el(cx: gui.Cx, c: state.Ctl, card: model.Card, ghost: bool) -> gui.El {
+    let t = cx.theme()
+    let b = c.board()
+    let id = card.id
+    let key = "card-{id}"
+    let hov = cx.get_flag("h:{key}")
+    let selected = c.sel == id && !ghost
+    let open = c.open_id == id && !ghost
+    let dragging = c.drag.active && c.drag.card == id && !ghost
+    let mut bc = t.border
+    if ghost || selected || open {
+        bc = t.accent
+    } else if hov {
+        bc = t.border_strong
+    }
+    let el = gui.col().key(if ghost { "ghost" } else { key }).gap(8.0).pad(12.0).fill(if open { t.accent_soft } else { t.raised })
+        .radius(8.0).border(1.0, bc)
+    el.role("button").label("{b.key_of(id)} {card.title}").cursor("pointer")
+    if dragging {
+        el.opacity(0.35)
+    }
+    if card.labels.len() > 0 {
+        let chips = gui.row().gap(4.0).wrap()
+        for lid in card.labels {
+            if let some(l) = b.label(lid) {
+                chips.child(ui.chip(cx, l.name, l.color))
+            }
+        }
+        el.child(chips)
+    }
+    el.child(gui.text(if card.title == "" { "Untitled card" } else { card.title }).size(t.t_md).weight(500)
+        .color(if card.title == "" { t.text_faint } else { t.text }).wrap_text())
+    // Key, checklist, due date, comments, assignee.
+    let meta = gui.row().gap(8.0).align("center")
+    meta.child(gui.text(b.key_of(id)).size(t.t_xs).color(t.text_faint))
+    if card.checks.len() > 0 {
+        let done = card.done_count()
+        let all = done == card.checks.len()
+        meta.child(widgets.pill(cx, "{widgets.G_CHECK} {done}/{card.checks.len()}", if all { t.success_soft } else { t.surface_active }, if all { t.success } else { t.text_muted }))
+    }
+    if card.due != "" {
+        let st = model.due_state(card.due)
+        let bg = if st == "overdue" { t.danger_soft } else if st == "soon" { t.warning_soft } else { t.surface_active }
+        let fg = if st == "overdue" { t.danger_text } else if st == "soon" { t.warning } else { t.text_muted }
+        meta.child(widgets.pill(cx, model.short_date(card.due), bg, fg))
+    }
+    if card.comments.len() > 0 {
+        meta.child(gui.text("{widgets.G_COMMENT} {card.comments.len()}").size(t.t_xs).color(t.text_faint))
+    }
+    meta.child(gui.spacer())
+    if card.assignee != "" {
+        meta.child(ui.avatar(cx, card.assignee).sm())
+    }
+    el.child(meta)
+    if ghost {
+        el.w(c.drag.w).absolute(c.drag.wx - c.drag.grab_x, c.drag.wy - c.drag.grab_y)
+        return el
+    }
+    el.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    el.on_press(widgets.run(cx, fn() {
+        c.open_card(id)
+    }))
+    // A card can be dragged unless a search hides some cards (the position would be a guess).
+    if c.search.trim() == "" {
+        el.on_drag(fn(d: gui.Drag) {
+            c.drag_event(id, d)
+            cx.notify()
+        })
+    }
+    el.on_layout(fn(r: gui.Rect) {
+        c.rects[id] = r
+    })
+    return el
+}
+
+fn placeholder(cx: gui.Cx, c: state.Ctl) -> gui.El {
+    let t = cx.theme()
+    return gui.col().key("drop-placeholder").h(c.drag.h).shrink(0.0).radius(8.0).fill(t.accent_soft)
+        .border(1.0, t.accent)
+}
+
+fn column_el(cx: gui.Cx, c: state.Ctl, ci: int) -> gui.El {
+    let t = cx.theme()
+    let b = c.board()
+    let col = b.columns[ci]
+    let dr = c.drag
+    let colbg = if t.dark { t.surface } else { gui.mix(t.bg, t.border, 0.5) }
+    let ids = c.column_ids(ci)
+    let total = col.cards.len()
+    let over = dr.active && dr.col == ci && dr.from_col != ci
+    let el = gui.col().key("col-{col.id}").w(COL_W).h_full().shrink(0.0).fill(colbg).radius(10.0)
+        .border(1.0, if over { t.accent } else { t.border })
+    el.role("list").label(col.name)
+    el.on_layout(fn(r: gui.Rect) {
+        c.col_rects[col.id] = r
+    })
+
+    let head = gui.row().key("colhead-{col.id}").gap(8.0).align("center").px(t.s3).pt(10.0).pb(6.0).h(44.0).shrink(0.0)
+    head.child(gui.col().w(8.0).h(8.0).shrink(0.0).radius(4.0).fill(widgets.status_color(ci, b.columns.len())))
+    head.child(gui.text(col.name).size(t.t_md).weight(600).color(t.text).truncate().shrink(1.0))
+    let count = if ids.len() == total { "{total}" } else { "{ids.len()} of {total}" }
+    head.child(gui.text(count).key("colcount-{col.id}").size(t.t_sm).color(t.text_faint).shrink(0.0))
+    head.child(gui.spacer())
+    head.child(widgets.icon_btn(cx, "coladd-{col.id}", widgets.G_PLUS, "Add card to {col.name}", fn() {
+        c.composer = ci
+        c.draft = ""
+        cx.focus("composer-input")
+    }))
+    let mkey = "col-{ci}"
+    head.child(widgets.icon_btn(cx, "colmenu-{col.id}", widgets.G_MORE, "Column menu", fn() {
+        if let some(r) = c.anchors.get("colmenu-{col.id}") {
+            c.menu_x = r.x + r.w - 180.0
+            c.menu_y = r.y + r.h
+        }
+        c.menu = mkey
+    }).on_layout(fn(r: gui.Rect) {
+        c.anchors["colmenu-{col.id}"] = r
+    }))
+    el.child(head)
+
+    // The cards.
+    let body = gui.scroll().key("colbody-{col.id}").grow(1.0).shrink(1.0).min_h(0.0)
+    body.on_scroll(fn(sc: gui.Scroll) {
+        c.scrolls["colbody-{col.id}"] = sc.y
+    })
+    let list = gui.col().key("cards-{col.id}").gap(8.0).px(8.0).pb(8.0)
+    let mut n = 0
+    let placing = dr.active && dr.col == ci
+    // Where the dragged card is now, among the column's other cards: no placeholder there.
+    let mut home = -1
+    if dr.active && dr.from_col == ci {
+        let mut k = 0
+        for card in col.cards {
+            if card.id == dr.card {
+                home = k
+                break
+            }
+            if c.shown(card) {
+                k += 1
+            }
+        }
+    }
+    let show_ph = placing && !(dr.col == dr.from_col && dr.at == home)
+    for card in col.cards {
+        if !c.shown(card) {
+            continue
+        }
+        if dr.active && card.id == dr.card {
+            list.child(card_el(cx, c, card, false))
+            continue
+        }
+        if show_ph && n == dr.at {
+            list.child(placeholder(cx, c))
+        }
+        list.child(card_el(cx, c, card, false))
+        n += 1
+    }
+    if show_ph && n <= dr.at {
+        list.child(placeholder(cx, c))
+    }
+    if ids.len() == 0 && !show_ph {
+        list.child(gui.text(if c.search.trim() != "" { "No matching cards" } else { "No cards yet" }).key("empty-{col.id}")
+            .size(t.t_sm).color(t.text_faint).px(t.s2).py(t.s2))
+    }
+    body.child(list)
+    el.child(body)
+
+    // The footer: the composer, or the "add card" row.
+    if c.composer == ci {
+        let foot = gui.col().key("composer-{col.id}").gap(8.0).px(8.0).pb(10.0).pt(4.0).shrink(0.0)
+        let add = fn(text: str) {
+            if text.trim() != "" {
+                c.new_card(ci, text.trim())
+                c.draft = ""
+                cx.focus("composer-input")
+                cx.scroll_to_now("colbody-{col.id}", 0.0, 100000.0)
+            }
+        }
+        foot.child(widgets.line_input(cx, "composer-input", c.draft, "Card title", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+            cc.draft = s
+        }), fn(s: str) {
+            add(s)
+            cx.notify()
+        }))
+        foot.child(gui.row().gap(8.0).children([
+            ui.button(cx, "Add card").primary().sm().key("composer-add").on_press(widgets.run(cx, fn() {
+                add(c.draft)
+            })),
+            ui.button(cx, "Cancel").ghost().sm().key("composer-cancel").on_press(widgets.run(cx, fn() {
+                c.composer = -1
+            })),
+        ]))
+        el.child(foot)
+    } else {
+        let add = gui.row().key("addcard-{col.id}").h(34.0).shrink(0.0).ml(8.0).mr(8.0).mb(8.0).px(t.s3).gap(8.0).align("center").radius(t.r_md)
+            .fill(if cx.get_flag("h:addcard-{col.id}") { t.surface_active } else { "#00000000" }).cursor("pointer")
+        add.role("button").label("Add card").focusable(true)
+        add.child(gui.text("{widgets.G_PLUS}  Add card").size(t.t_md).color(t.text_muted))
+        add.on_hover(fn(h: bool) {
+            cx.set_flag("h:addcard-{col.id}", h)
+        })
+        let open = widgets.run(cx, fn() {
+            c.composer = ci
+            c.draft = ""
+            cx.focus("composer-input")
+        })
+        add.on_press(open)
+        add.on_action("ui.activate", open)
+        el.child(add)
+    }
+    return el
+}
+
+pub fn board_view(cx: gui.Cx, c: state.Ctl) -> gui.El {
+    let b = c.board()
+    let row = gui.row().key("board").grow(1.0).shrink(1.0).min_w(0.0).scroll("horizontal").gap(12.0).pad(20.0).align("stretch")
+    row.on_scroll(fn(sc: gui.Scroll) {
+        c.scrolls["board"] = sc.x
+    })
+    row.on_layout(fn(r: gui.Rect) {
+        c.anchors["board"] = r
+    })
+    for ci in 0..b.columns.len() {
+        row.child(column_el(cx, c, ci))
+    }
+    // "+ Add column" at the end of the row.
+    let t = cx.theme()
+    let add = gui.row().key("addcol").w(COL_W).h(44.0).shrink(0.0).px(t.s3).gap(8.0).align("center").radius(10.0)
+        .border(1.0, t.border_strong).cursor("pointer").role("button").label("Add column").focusable(true)
+        .fill(if cx.get_flag("h:addcol") { t.surface_hover } else { "#00000000" })
+    add.child(gui.text("{widgets.G_PLUS}  Add column").size(t.t_md).color(t.text_muted))
+    add.on_hover(fn(h: bool) {
+        cx.set_flag("h:addcol", h)
+    })
+    add.on_press(widgets.run(cx, fn() {
+        c.ask(state.Prompt { kind: "add_column", title: "Add column", label: "Name", ok: "Add", value: "" })
+    }))
+    row.child(add)
+    return row
+}

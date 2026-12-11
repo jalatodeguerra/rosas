@@ -2,6 +2,7 @@
 //!
 //! * `send(line)`: one NDJSON `HostCommand` for Rune.
 //! * `next_event() -> str`: JSON of the next event; waits through `Ctx::run_async`.
+//! * `try_next_event() -> str`: the same without waiting; "" when no event is queued.
 //! * `wake()`: pushes a synthetic `{"type":"wake"}` event into the same channel, so a coroutine
 //!   that changed state can end the app loop's wait without a UI event.
 
@@ -151,6 +152,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         counters,
     } = backend;
     let mut module = vm.module("rosas_native");
+    let events_for_try = Arc::clone(&events);
 
     let sent_count = Rc::clone(&sent);
     module.register_fn("send", move |line: String| -> Result<(), String> {
@@ -187,6 +189,28 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
             }
             Some(Incoming::Wake) => WAKE.to_string(),
             Some(Incoming::Rune(event)) => rosas_embed::encode_event_json(&event)
+                .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
+        }
+    })?;
+
+    // The same without waiting: the next event if one is already queued, else "" (so the app
+    // loop can handle a burst of events, pointer moves for instance, before rendering once).
+    let try_events = Arc::clone(&events_for_try);
+    let try_counters = Arc::clone(&wake_counters);
+    module.register_fn("try_next_event", move || -> String {
+        let next = try_events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .try_recv()
+            .ok();
+        let Some(event) = next else {
+            return String::new();
+        };
+        try_counters.taken.fetch_add(1, Ordering::SeqCst);
+        match event {
+            Incoming::Rune(EmbedEvent::Unmounted) => UNMOUNTED.to_string(),
+            Incoming::Wake => WAKE.to_string(),
+            Incoming::Rune(event) => rosas_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
         }
     })?;

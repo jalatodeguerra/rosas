@@ -15,6 +15,7 @@ use colibri_runtime::Vm;
 use rosas_embed::{ColorSpec, HeadlessEmbed, HostCommand, NodeId, NodeKind};
 use rune::{Env, Key, KeyEvent, Mods};
 
+use crate::HostOptions;
 use crate::native::{Backend, Counters, Incoming, Sent, Sink};
 
 pub struct Headless {
@@ -36,6 +37,15 @@ impl Headless {
 
     /// Like [`Headless::start`], with a window of `size` points (the gallery wants more room).
     pub fn start_sized(path: &Path, size: (f32, f32)) -> Result<Headless, String> {
+        Headless::start_with(path, size, &HostOptions::default())
+    }
+
+    /// Like [`Headless::start_sized`], with the program's arguments, environment and clock.
+    pub fn start_with(
+        path: &Path,
+        size: (f32, f32),
+        options: &HostOptions,
+    ) -> Result<Headless, String> {
         let embed = Rc::new(RefCell::new(HeadlessEmbed::new(size, Env::new(true, 1.0))));
         let (tx, rx) = mpsc::channel::<Incoming>();
         let event_tx = tx.clone();
@@ -53,7 +63,7 @@ impl Headless {
         );
         let sent = Rc::clone(&backend.sent);
         let log = Rc::clone(&backend.log);
-        let mut vm = crate::load_vm_deferred(path, backend).map_err(|e| e.to_string())?;
+        let mut vm = crate::load_vm_deferred(path, backend, options).map_err(|e| e.to_string())?;
         vm.start_entry().map_err(|e| e.to_string())?;
         Ok(Headless {
             vm,
@@ -483,4 +493,17 @@ fn parse_key(chord: &str) -> Result<KeyEvent, String> {
         other => return Err(format!("unknown key `{other}` in `{chord}`")),
     };
     Ok(KeyEvent { key, mods })
+}
+
+/// Runs a program that opens no window to its end (for scratch programs and tests of plain
+/// Colibri code). Time is virtual: a `wait` returns at once.
+pub fn run_script(path: &Path, options: &HostOptions) -> Result<(), String> {
+    let mut run = Headless::start_with(path, (640.0, 480.0), options)?;
+    let start = Instant::now();
+    while !run.step_by(0.05)? {
+        if start.elapsed() > Duration::from_secs(60) {
+            return Err("the script did not end".into());
+        }
+    }
+    Ok(())
 }

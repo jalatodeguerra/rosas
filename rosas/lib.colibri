@@ -1552,6 +1552,28 @@ impl App {
                 break
             }
             surface.handle(ev)
+            // Whatever else is already queued (a burst of pointer moves while the last render
+            // was running) is handled before the next render: one render per burst, not per event.
+            let mut more = 0
+            let mut closed = false
+            while more < 200 {
+                let next = rosas_native.try_next_event()
+                if next == "" {
+                    break
+                }
+                more += 1
+                let ev2 = wire.parse_event(next) or {
+                    continue
+                }
+                if ev2.kind == "unmounted" {
+                    closed = true
+                    break
+                }
+                surface.handle(ev2)
+            }
+            if closed {
+                break
+            }
         }
     }
 }
@@ -1607,6 +1629,11 @@ impl VirtualList {
     pub fn first_drawn(self) -> int => self.first
 
     pub fn end_drawn(self) -> int => self.last
+
+    // Where the list is scrolled to (points from the top), and the viewport height it assumes.
+    pub fn scrolled(self) -> float => self.offset
+
+    pub fn viewport_h(self) -> float => self.vh
 
     // How many rows are above the viewport's top edge.
     pub fn first_visible(self) -> int => int(self.offset / self.row_h)

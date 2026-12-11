@@ -543,3 +543,161 @@ disabled switch track that vanished on dark, the placeholder not centred in the 
 Focus trap in dialogs, scroll-aware popup anchors, a pressed state, keyboard type-ahead in lists
 and selects, RTL, animations (open/close transitions), a way to turn off the focus ring, a `.cbi`
 for `rosas_native`, anything on Windows or macOS.
+
+
+# M4 notes (the board app)
+
+`apps/board`: a Trello/Jira-like board written against `rosas` and `rosas-kit` only (about 2,500 lines
+of Colibri in ten files, no Rust of its own). Scope as in plan section 5b, first cut and then some:
+columns and cards, drag and drop, detail panel, list view with sort and filter, keys, several boards
+saved as JSON, light/dark. How to run it and what it does: README.md. Screenshots (Xvfb, Rune's CPU
+painter, XTEST input): `screenshots/board_*.png` next to the plan (light and dark board, panel, list,
+a drag in progress with the placeholder, search, a 200-card board, the board menu).
+
+## Design
+
+- **Data** (`model.colibri`): plain `struct`s (`Board` > `Column` > `Card`, `Label`, `Check`, `Comment`)
+  that `json.encode`/`decode` write as they are. A card's status is the column that holds it, so a drag
+  between columns is the whole status change; a card's key is `<board prefix>-<id>`. Dates are text
+  (`YYYY-MM-DD`; comment times are Unix seconds) so files read well and sort by comparison.
+  `json` refuses classes, so the model had to be structs; structs are values, so a card is changed
+  through its place (`b.columns[c].cards[k].title = ..`) or copied, edited and `put` back.
+- **State** (`state.colibri`): one class, `Ctl`, is the root `View` and holds everything the views read
+  (open card, selection, search, drag, prompts). Views are functions that build elements from it;
+  handlers are `widgets.run(cx, fn() { ctl.do_something() })`, i.e. closures that capture the view
+  and re-render. (They capture it directly: the explicit-view handler builders of M0 turned out not to
+  be needed when the closure can see the class. The Colibri downcast gap only matters for the API shape.)
+- **Persistence** (`store.colibri`): `<data>/boards/<id>.json` per board, `<data>/settings.json`. The
+  folder: `--data DIR`, `ROSAS_BOARD_DATA`, XDG data home, `%APPDATA%`, `./rosas-board-data`. Writes go
+  to `<file>.tmp` and are renamed over the target (`fs.rename` replaces on Linux, macOS and Windows).
+  Autosave is a coroutine per change that `wait(0.6)`s and saves only if no later change started
+  another (a generation counter), so a burst of typing saves once; it runs on the scheduler's clock, so
+  tests advance it with `Headless::elapse` (virtual time). A file that does not parse is skipped, named
+  in a toast, and never overwritten; a stale card counter or a board with no column is repaired on load.
+- **Drag and drop** (`state.colibri`, `view_board.colibri`). A card has `on_drag` and `on_layout`; the
+  columns have `on_layout`. At the first move the card rectangles are *frozen* (the placeholder shifts
+  the cards below it, and the target must not follow its own shadow), and a card's frozen rectangle is
+  moved by how far its column has scrolled since (`on_scroll`). The target column is the one whose
+  rectangle holds the pointer, the position is the number of the column's other cards whose middle is
+  above it. While it drags: the card stays in place dimmed (it must stay in the tree, or Rune loses the
+  gesture), a copy is drawn in the top layer at the pointer, a placeholder of the card's height is
+  inserted at the target, the target column gets an accent border, and a coroutine scrolls the column
+  or the board while the pointer rests near an edge. Dropping calls `Board.move_card(id, col, at)`.
+  Reordering columns is through the column menu (Move left/right), not by dragging. Dragging is off
+  while a search hides cards.
+- **Keys**: `ui.keymap([bind("n", ..), bind("/", ..), bind("ctrl-s", ..)])`. The root element handles
+  `app.*` and the kit's `ui.up/down/left/right/activate/close`; whatever deeper handles them first
+  (a popup, a dialog, a tab, a button) wins, and the root ignores them while a dialog or menu is open
+  (`Ctl.modal()`).
+
+## Library gaps the app exposed, and what was done
+
+Fixed in `rosas/`, `rosas-kit/`, `rosas-run` (each with a test in `board.rs` or `m3.rs`):
+
+1. **One render per burst of events.** The app loop rendered after every event; a drag over 200 cards
+   (26 ms a frame) falls behind the pointer and the lag grows. `rosas_native.try_next_event()` (no wait)
+   was added and `App.run` now handles everything already queued before it renders. Test:
+   `a_burst_of_events_is_rendered_once` (six queued keystrokes: at most two renders; with the old loop six).
+2. **A popup did not swallow clicks.** A click on a disabled menu row or a separator, which have no press
+   handler, was hit-tested through to the scrim behind the popup and closed it. `popup_list` now gives the
+   popup a no-op press. Test: `a_click_on_a_menu_row_that_cannot_be_chosen_does_not_close_the_menu` (m3).
+3. **`VirtualList` state was private**: an app that moves a selection through rows needs the scroll offset and
+   the viewport height. Added `scrolled()` and `viewport_h()`.
+4. **Chips and avatars were slow at scale.** `chip` mixed two colours (hex parse and format) on every render;
+   400 chips made `resolve` 17 ms. The mixed colours (and the avatar colour) are cached per theme in the
+   window's `UiState`: `resolve` is 6 ms.
+5. **`rosas-run` could not give a program arguments, an environment, files or a fixed clock.** `HostOptions`
+   (`args`, `env`, `unix_time`) feeds Colibri's `StdConfig` (`os.args()`, `os.env`, a frozen wall clock for
+   `datetime.now()`); the program now gets `Cap::Fs` and `Cap::Os` (no network, no FFI); whatever follows the
+   program path on the command line is the program's own arguments; `--script PATH` runs a windowless
+   program. Headless tests start the app in a fresh temporary folder with the clock at 2026-12-11.
+
+Not fixed (listed for the next milestone):
+
+6. **No group opacity.** `opacity` applies per node, so a translucent drag ghost shows what is under it
+   through its text; the ghost is opaque with an accent border instead.
+7. **The kit has no text field with `on_submit`**, nor one without a label above it (the search box, the
+   composer, the checklist's "add an item" and the title field all needed Enter to submit and a bare
+   input): `widgets.line_input`/`area_input` copy the kit's field style. The kit's `.ghost().danger()` is
+   the solid red button (the last variant wins), so there is `widgets.danger_ghost`. Both belong in the kit.
+8. **`cx.layout_handler` re-renders on every report.** With a rectangle per card that is one render per
+   card at the first layout (200 renders). The app stores rectangles in plain closures, which do not
+   notify. A non-notifying variant (or documenting this) is needed.
+9. **Whole-tree re-render.** Every state change rebuilds, resolves and diffs all 2,500 nodes of a
+   200-card board (see numbers): fine for a click, thin for a drag at 60 Hz. Reusing the old subtree of a
+   card whose inputs did not change needs the diff to treat "same object" as "unchanged" and to re-register
+   its handlers; not attempted (a reused `El` moved to another parent would be given new ids while the old
+   tree still names it).
+10. **Clicking a tab leaves it focused**, so Enter presses it again instead of opening the selected card
+    (the app calls `cx.blur()` in the tab's handler; the kit's arrow-key path focuses the next tab after,
+    so the focus survives the keyboard case). No focus trap in dialogs either: the app's `modal()` guard.
+11. **Icons are glyphs.** `+ ✕ ⋯ ✓ ▲ ▼ ✉ ⌕` render in the painter here (Linux, Xvfb, CPU); the test
+    page of 34 candidates also drew colour emoji. Whether the same set exists on Windows and macOS was not
+    checked; the app keeps them in constants in `widgets.colibri`.
+12. **Rune**: a node moves to a new place over a few frames, so `rect()` right after a structural change
+    (switching board, a menu opening) can be stale: tests call `animate(0.5)` before using it. The
+    rectangle `on_layout` reports is in window coordinates *with the scroll offset applied* and is
+    re-reported when the container scrolls (checked), which is what makes hit-testing a scrolled column
+    easy. The window title is still fixed by the host; no right-click.
+13. **Not in the app**: editing labels and people (a new board copies the first board's), undo/redo, a
+    label/assignee filter, drag to reorder columns, multi-window. Text-area undo and IME are Rune's.
+
+## Colibri notes from M4
+
+- **Defaults and named arguments exist at this pin** (`fn area(w: int, h: int = 1)`, `area(3, h: 4)`;
+  checked with `--script`). M3's "no default arguments" gap was wrong, or fixed since; the kit's `opt`
+  recipes are a style choice, not a workaround.
+- `let b = Board {..}` then `b.next_card += 1` is refused (a struct in a `let`); `b.add_card(..)` on a
+  `mut self` method needs a variable or an index expression, not a call result (`self.board().add_card`
+  fails, `self.store.boards[i].add_card` works). Assigning a list element or a field of a list element
+  through a temporary works (the list is a reference). This shaped `Ctl.board()` (read) against
+  `self.store.boards[self.active]` (write).
+- `json.decode` of a struct with an optional field needs the field in struct literals (`note: str? = none`
+  to omit it); absent keys decode to defaults; `json` refuses classes.
+- `for (a, b, c) in list_of_tuples`, `list.sort_by(fn(a, b) -> int)`, `compare(x, y)`, `str.contains`,
+  `datetime.days_in_month`, `datetime.parse(s, "%Y-%m-%d")`, `fs.create_dir` (like `mkdir -p`) all worked
+  as documented. Slicing a `str` by bytes at a non-boundary panics: `valid_due` checks the characters first.
+- `ok`/`err`/`some` are reserved words as variable names (hit again: `ok` for a dialog button label).
+- A closure that captures the view class and `cx` is fine to hand to `go` and to a handler map.
+- With a frozen `ManualClock` (tests) `time.monotonic()` is frozen too: wall-clock timings need
+  `unix_time: None`.
+
+## Numbers
+
+Release build, same noisy 4-core box, headless (no paint; Rune does layout), a board of 200 cards in
+four columns (2,571 nodes after the first render). `cargo test --release -p rosas-run --test board --
+--ignored --nocapture board_timing`:
+
+| What | Time |
+|---|---|
+| Colibri load + first render of 200 cards + settle | about 215 ms |
+| the same, Colibri side per render: build / resolve / diff + encode | 7 ms / 6 ms / 7 ms (resolve was 17 ms before the chip cache) |
+| one hover move (leave a card, enter another: two renders, coalesced when queued) | 27 ms |
+| one keystroke in the search box (filters 200 cards) | 28 ms |
+| **one frame of a drag** (a pointer move: handler, render, diff, patch, Rune layout) | **29 ms** |
+| open the detail panel | 33 ms |
+| switch to the list view (200 rows, virtual: about 18 drawn) | 54 ms |
+| one scroll step of the list view | 19 ms |
+
+About 20 ms of a frame is Colibri (the whole tree is rebuilt), the rest Rune's layout of 2,500 nodes, so a
+drag on a 200-card board runs at about 30 frames a second here, and about 60 with the 14-card sample
+(not measured separately). Paint was not measured (CPU painter in Xvfb; a real GPU window was not
+available). A frame of the drag also includes the autoscroll coroutine's re-render, 30 ms apart, while
+the pointer rests near an edge. The ways down are the ones in gap 9 above (skip unchanged cards) and
+fewer nodes per card (a card is about 12 nodes; the key, checklist, due and comment pills are each a
+row and a text).
+
+## Tests
+
+`crates/rosas-run/tests/board.rs`: 19 headless tests and a timing one, no sleeps (`cargo test -p
+rosas-run --test board`, about 13 s in the dev profile): first run writes the sample; `n` + typing +
+Enter adds a card, and it is saved after the debounce; the panel edits title, description, due date
+(invalid then valid), labels, checklist, comment and status, and it is all saved; delete with confirm;
+a drag to another column changes the saved membership; a drag shows the placeholder and the ghost and
+a drop over nothing changes nothing; reorder within a column (down and back up); search by text, label
+and assignee; the list view's four sorts and the filter; arrow keys, Enter and Esc; the panel
+following the selection and a dialog blocking the keys; list view keys; Ctrl+S against the debounce
+(two edits 0.4 s apart save once); a restart reads back the moved card, the new title and the dark
+theme; boards, prompts and column menu; deleting a column and a board; a damaged file, a stale counter
+and an empty board; a 200-card board that scrolls and drags; a burst of events rendered once.
+The headless driver needed nothing new beyond `start_with` (arguments, environment, clock).

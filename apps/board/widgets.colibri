@@ -1,0 +1,116 @@
+// Small pieces the views share: a handler that re-renders, styled inputs, icon buttons, pills.
+// These are the app's own look; the kit's controls are used where they fit as they are.
+
+import rosas as gui
+import rosas_kit as ui
+
+// Glyphs the painter has (the embedding protocol has no images, so icons are text).
+pub const G_PLUS = "+"
+pub const G_CLOSE = "✕"
+pub const G_MORE = "⋯"
+pub const G_CHECK = "✓"
+pub const G_UP = "▲"
+pub const G_DOWN = "▼"
+pub const G_SEARCH = "⌕"
+pub const G_COMMENT = "✉"
+
+// A handler that runs `f`, then re-renders.
+pub fn run(cx: gui.Cx, f: fn()) -> gui.Handler {
+    return gui.Handler {
+        run: fn() {
+            f()
+            cx.notify()
+        }
+    }
+}
+
+// A transparent square button with a glyph (the "+" and "..." of a column header, the close
+// button of the panel).
+pub fn icon_btn(cx: gui.Cx, key: str, glyph: str, label: str, on_press: fn()) -> gui.El {
+    let t = cx.theme()
+    let hov = cx.get_flag("h:{key}")
+    let b = gui.row().key(key).w(26.0).h(26.0).shrink(0.0).radius(t.r_md).align("center").justify("center")
+        .fill(if hov { t.surface_active } else { "#00000000" }).cursor("pointer")
+        .role("button").label(label).focusable(true)
+    b.child(gui.text(glyph).size(t.t_lg).color(if hov { t.text } else { t.text_muted }))
+    b.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    b.on_press(run(cx, on_press))
+    b.on_action("ui.activate", run(cx, on_press))
+    return b
+}
+
+// A single-line text input in the app's style. `key` names the input itself. The border shows
+// hover and focus like the kit's fields do.
+pub fn line_input(cx: gui.Cx, key: str, value: str, hint: str, on_input: fn(str), on_submit: fn(str)) -> gui.El {
+    let t = cx.theme()
+    let focused = cx.get_flag("f:{key}")
+    let hov = cx.get_flag("h:{key}")
+    let e = gui.input().key(key).value(value).placeholder(hint).on_input(on_input).on_submit(on_submit)
+    e.fill(t.surface).radius(t.r_md).color(t.text).size(t.t_md).px(t.s3).py(7.0).label(hint)
+    e.border(1.0, if focused { t.focus_ring } else if hov { t.text_faint } else { t.border_strong })
+    e.on_focus(fn(f: bool) {
+        cx.set_flag("f:{key}", f)
+    })
+    e.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    return e
+}
+
+// The same, multi-line (Enter makes a line, Ctrl+Enter submits).
+pub fn area_input(cx: gui.Cx, key: str, value: str, hint: str, min_h: float, on_input: fn(str), on_submit: fn(str)) -> gui.El {
+    let t = cx.theme()
+    let focused = cx.get_flag("f:{key}")
+    let hov = cx.get_flag("h:{key}")
+    let e = gui.textarea().key(key).value(value).placeholder(hint).on_input(on_input).on_submit(on_submit)
+    e.fill(t.surface).radius(t.r_md).color(t.text).size(t.t_md).px(t.s3).py(8.0).min_h(min_h).label(hint)
+    e.border(1.0, if focused { t.focus_ring } else if hov { t.text_faint } else { t.border_strong })
+    e.on_focus(fn(f: bool) {
+        cx.set_flag("f:{key}", f)
+    })
+    e.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    return e
+}
+
+// A small rounded tag with text: a due date, a count.
+pub fn pill(cx: gui.Cx, text: str, bg: str, fg: str) -> gui.El {
+    let t = cx.theme()
+    let p = gui.row().h(20.0).shrink(0.0).px(7.0).radius(10.0).fill(bg).align("center")
+    p.role("text").label(text)
+    p.child(gui.text(text).size(t.t_xs).weight(500).color(fg))
+    return p
+}
+
+// A small caption above a group of controls.
+pub fn caption(cx: gui.Cx, text: str) -> gui.El {
+    let t = cx.theme()
+    return gui.text(text).size(t.t_sm).weight(600).color(t.text_muted)
+}
+
+// The colour of a column's status dot, by position: grey, blue, amber, green, then violet.
+pub fn status_color(i: int, n: int) -> str {
+    if i == n - 1 && n > 1 {
+        return "#2b9a66"
+    }
+    let palette = ["#8a8a96", "#4c8bf5", "#d9a03a", "#2b9a66", "#a855c7", "#0e9aa7"]
+    return palette[i % palette.len()]
+}
+
+// A text-only button in the danger colour (the kit's `.ghost().danger()` is the solid one).
+pub fn danger_ghost(cx: gui.Cx, key: str, label: str, on_press: fn()) -> gui.El {
+    let t = cx.theme()
+    let hov = cx.get_flag("h:{key}")
+    let b = gui.row().key(key).h(t.h_sm).shrink(0.0).px(t.s3).radius(t.r_md).align("center").cursor("pointer")
+        .fill(if hov { t.danger_soft } else { "#00000000" }).role("button").label(label).focusable(true)
+    b.child(gui.text(label).size(t.t_sm).weight(500).color(t.danger_text))
+    b.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    b.on_press(run(cx, on_press))
+    b.on_action("ui.activate", run(cx, on_press))
+    return b
+}

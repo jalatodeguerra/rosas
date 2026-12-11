@@ -1,0 +1,14 @@
+// A Trello/Jira-like board, built on Rosa's. Run it with
+//
+//     cargo run -p rosas-run -- --size 1400x900 apps/board [--data DIR]
+//
+// Boards are saved as JSON under the data folder (see store.colibri for where it is).
+import rosas as gui
+import state
+import app
+
+fn main() {
+    let ctl = state.open_store()
+    let theme = if ctl.dark() { gui.Theme.dark() } else { gui.Theme.light() }
+    gui.App.new().window("Board", ctl).theme(theme).keymap(app.keys()).run()
+}

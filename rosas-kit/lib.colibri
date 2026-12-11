@@ -261,8 +261,17 @@ fn chip_style(e: gui.El, t: gui.Theme, bg: str, fg: str, label: str) {
 pub fn chip(cx: gui.Cx, label: str, color: str) -> gui.El {
     return gui.component("row", fn(e: gui.El) {
         let t = cx.theme()
-        let bg = gui.mix(t.surface, color, if t.dark { 0.28 } else { 0.16 })
-        let fg = gui.mix(color, t.text, if t.dark { 0.35 } else { 0.45 })
+        // The two mixed colours are remembered per theme and colour: mixing parses and formats
+        // hex strings, which showed up when a board drew a few hundred chips per render.
+        let ck = "chip:{t.name}:{color}"
+        let mut bg = cx.get_str("{ck}.bg", "")
+        let mut fg = cx.get_str("{ck}.fg", "")
+        if bg == "" {
+            bg = gui.mix(t.surface, color, if t.dark { 0.28 } else { 0.16 })
+            fg = gui.mix(color, t.text, if t.dark { 0.35 } else { 0.45 })
+            cx.put_str("{ck}.bg", bg)
+            cx.put_str("{ck}.fg", fg)
+        }
         chip_style(e, t, bg, fg, label)
     })
 }
@@ -290,11 +299,15 @@ pub fn avatar(cx: gui.Cx, name: str) -> gui.El {
         let size = opt_or(e, "size", "md")
         let d = if size == "sm" { 24.0 } else if size == "lg" { 40.0 } else { 32.0 }
         let palette = ["#5e6ad2", "#2b8a5e", "#c2410c", "#a21caf", "#0e7490", "#b45309", "#be185d"]
-        let mut sum = 0
-        for b in name.bytes() {
-            sum += int(b)
+        let mut bg = cx.get_str("avatar:{name}", "")
+        if bg == "" {
+            let mut sum = 0
+            for b in name.bytes() {
+                sum += int(b)
+            }
+            bg = palette[sum % palette.len()]
+            cx.put_str("avatar:{name}", bg)
         }
-        let bg = palette[sum % palette.len()]
         let fs = if size == "sm" { t.t_xs } else if size == "lg" { t.t_lg } else { t.t_sm }
         e.w(d).h(d).shrink(0.0).radius(d / 2.0).fill(bg).align("center").justify("center")
         e.role("text").label(name)
@@ -498,6 +511,9 @@ fn popup_list(cx: gui.Cx, key: str, labels: List[str], kinds: List[str], marked:
     }
     let pop = gui.col().key("{key}.pop").absolute(x, y).w(w).pad(4.0).fill(t.raised).radius(t.r_md)
         .border(1.0, t.border_strong).role("listbox")
+    // A click on a row that cannot be chosen (or a separator) must not fall through to the scrim
+    // behind the popup, which would close it: the popup takes presses itself.
+    pop.on_press(gui.Handler { run: fn() {} })
     pop.on_action("ui.close", run_h(cx, close))
     pop.on_action("ui.down", run_h(cx, fn() {
         step(hi, 1)
