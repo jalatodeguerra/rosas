@@ -1,0 +1,5 @@
+[package]
+name = "drag"
+
+[dependencies]
+rosas = { path = "../../../../../rosas" }

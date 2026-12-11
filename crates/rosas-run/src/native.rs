@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +19,26 @@ use rosas_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed, HostCommand, TreeOp};
 pub enum Incoming {
     Rune(EmbedEvent),
     Wake,
+}
+
+/// How far the program is behind on events, for the headless driver (`Headless::settle`): the
+/// program is caught up when everything that was put into the channel has been taken out by
+/// `next_event` and it is waiting in `next_event` again.
+#[derive(Default)]
+pub struct Counters {
+    /// Events and wake-ups put into the channel.
+    pub incoming: AtomicUsize,
+    /// Events `next_event` has returned (counted on the `Vm` thread, after the wait).
+    pub taken: AtomicUsize,
+    /// Whether the program is inside `next_event`.
+    pub waiting: AtomicBool,
+}
+
+impl Counters {
+    pub fn caught_up(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst)
+            && self.incoming.load(Ordering::SeqCst) == self.taken.load(Ordering::SeqCst)
+    }
 }
 
 /// One command the program sent, as the headless backend saw it (for tests).
@@ -90,13 +111,21 @@ pub struct Backend {
     /// What the headless sink received, in order (empty for a window).
     pub log: Rc<RefCell<Vec<Sent>>>,
     closed: Rc<Cell<bool>>,
+    /// Event bookkeeping (see [`Counters`]); the sender of `events` must call `incoming += 1`.
+    pub counters: Arc<Counters>,
 }
 
 impl Backend {
     /// `events` and `tx` are the two ends of one channel; Rune's `set_on_event` callback sends
     /// `Incoming::Rune` into it.
-    pub fn new(sink: Sink, events: Receiver<Incoming>, tx: Sender<Incoming>) -> Backend {
+    pub fn new(
+        sink: Sink,
+        events: Receiver<Incoming>,
+        tx: Sender<Incoming>,
+        counters: Arc<Counters>,
+    ) -> Backend {
         Backend {
+            counters,
             sink,
             events: Arc::new(Mutex::new(events)),
             wake: tx,
@@ -119,6 +148,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         sent,
         log,
         closed,
+        counters,
     } = backend;
     let mut module = vm.module("rosas_native");
 
@@ -138,14 +168,18 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         Ok(())
     })?;
 
+    let wake_counters = Arc::clone(&counters);
     module.register_fn("next_event", move |ctx: &mut Ctx| -> String {
         if closed.get() {
             return UNMOUNTED.to_string();
         }
         let events = Arc::clone(&events);
+        counters.waiting.store(true, Ordering::SeqCst);
         // Blocks a pool thread, not the Vm: other coroutines run meanwhile.
         let event =
             ctx.run_async(move || events.lock().unwrap_or_else(|p| p.into_inner()).recv().ok());
+        counters.waiting.store(false, Ordering::SeqCst);
+        counters.taken.fetch_add(1, Ordering::SeqCst);
         match event {
             Some(Incoming::Rune(EmbedEvent::Unmounted)) | None => {
                 closed.set(true);
@@ -159,6 +193,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
 
     module.register_fn("wake", move || {
         // A closed channel means the program is ending; nobody is left to wake.
+        wake_counters.incoming.fetch_add(1, Ordering::SeqCst);
         let _ = wake.send(Incoming::Wake);
     })?;
     Ok(())

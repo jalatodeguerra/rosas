@@ -1,11 +1,12 @@
 //! The windowed backend: Rune on the main thread, the Colibri `Vm` on a second thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
 
 use rosas_embed::EmbedOptions;
 
-use crate::native::{Backend, Incoming, Sink};
+use crate::native::{Backend, Counters, Incoming, Sink};
 
 /// Opens a window and runs the program at `path` until it ends or the window closes.
 ///
@@ -14,7 +15,10 @@ pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
     let (app, handle) = rosas_embed::build_app(EmbedOptions::new().title(title).size(640.0, 480.0));
     let (tx, rx) = mpsc::channel::<Incoming>();
     let event_tx = tx.clone();
+    let counters = Arc::new(Counters::default());
+    let event_counters = Arc::clone(&counters);
     handle.set_on_event(move |event| {
+        event_counters.incoming.fetch_add(1, Ordering::SeqCst);
         let _ = event_tx.send(Incoming::Rune(event));
     });
 
@@ -26,7 +30,7 @@ pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
         .spawn(move || -> Result<(), String> {
             // The `Vm` is built here, on this thread: it is `!Send`.
             let result = (|| {
-                let backend = Backend::new(Sink::Window(vm_handle.clone()), rx, tx);
+                let backend = Backend::new(Sink::Window(vm_handle.clone()), rx, tx, counters);
                 let mut vm = crate::load_vm(&path, backend).map_err(|e| e.to_string())?;
                 vm.run_main().map_err(|e| e.to_string())?;
                 // Coroutines `main` started and did not wait for.

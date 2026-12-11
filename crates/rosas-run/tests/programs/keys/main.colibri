@@ -1,0 +1,55 @@
+// Keymap actions: window-wide ones on the root element, a scoped one on a panel, and an input
+// that must keep the plain letters typed into it.
+import rosas as gui
+
+class Keys {
+    saved: int = 0
+    cards: int = 0
+    top: int = 0
+    root_panel: int = 0
+    in_panel: int = 0
+    text: str = ""
+}
+
+impl gui.View for Keys {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        return gui.col().gap(8).pad(12)
+            .on_action("save", cx.handler(self, fn(k: Keys) {
+                k.saved += 1
+            }))
+            .on_action("new_card", cx.handler(self, fn(k: Keys) {
+                k.cards += 1
+            }))
+            .on_action("top", cx.handler(self, fn(k: Keys) {
+                k.top += 1
+            }))
+            .on_action("panel_act", cx.handler(self, fn(k: Keys) {
+                k.root_panel += 1
+            }))
+            .children([
+                gui.text("saved={self.saved} cards={self.cards} top={self.top} root_panel={self.root_panel} in_panel={self.in_panel}").key("status"),
+                gui.input().key("field").value(self.text)
+                    .on_input(cx.input_handler(self, fn(k: Keys, t: str) {
+                        k.text = t
+                    })),
+                gui.col().key("panel").pad(8)
+                    .on_action("panel_act", cx.handler(self, fn(k: Keys) {
+                        k.in_panel += 1
+                    }))
+                    .children([
+                        gui.button("inside").key("inside").on_press(cx.handler(self, fn(k: Keys) {})),
+                    ]),
+                gui.button("outside").key("outside").on_press(cx.handler(self, fn(k: Keys) {})),
+            ])
+    }
+}
+
+fn main() {
+    let km = gui.keymap([
+        gui.bind("ctrl-s", "save"),
+        gui.bind("n", "new_card"),
+        gui.bind("g g", "top"),
+        gui.bind("ctrl-p", "panel_act"),
+    ])
+    gui.App.new().window("Keys", Keys {}).keymap(km).run()
+}

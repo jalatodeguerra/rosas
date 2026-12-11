@@ -157,6 +157,9 @@ pub struct NodeProps {
     pub on_focus: bool,
     pub on_hover: bool,
     pub want_rect: bool,
+    /// ROSAS: in a multi-line input, Enter inserts a line break and Ctrl+Enter submits (Rune's
+    /// default is the reverse: Enter submits, Shift+Enter breaks the line).
+    pub newline_on_return: bool,
     /// ROSAS: report pointer drags that start on this node as [`crate::EmbedEvent::Drag`].
     pub on_drag: bool,
     /// ROSAS: report this scroll container's offset as [`crate::EmbedEvent::Scroll`].

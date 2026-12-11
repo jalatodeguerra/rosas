@@ -271,6 +271,24 @@ impl EmbedState {
     }
 }
 
+/// ROSAS: accepts `ctrl-s` as well as Rune's `ctrl+s`: in each space-separated stroke without a
+/// `+`, `-` joins modifiers to the key (`ctrl--` is ctrl and the minus key; a lone `-` is the
+/// minus key).
+pub(crate) fn normalize_keys(keys: &str) -> String {
+    keys.split_whitespace()
+        .map(|stroke| {
+            if stroke.contains('+') || stroke == "-" || !stroke.contains('-') {
+                return stroke.to_owned();
+            }
+            match stroke.strip_suffix("--") {
+                Some(mods) => format!("{}+-", mods.replace('-', "+")),
+                None => stroke.replace('-', "+"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// ROSAS: a Rune [`Keymap`] from wire bindings; the first one Rune refuses is the error.
 pub(crate) fn build_keymap(bindings: &[KeyBindingSpec]) -> Result<Keymap, PatchError> {
     let mut map = Keymap::new();
@@ -278,11 +296,25 @@ pub(crate) fn build_keymap(bindings: &[KeyBindingSpec]) -> Result<Keymap, PatchE
         let bad = |e: rune::KeymapError| {
             PatchError::InvalidKeymap(format!("`{}` -> `{}`: {e}", b.keys, b.action))
         };
-        map = match &b.when {
+        let keys = normalize_keys(&b.keys);
+        // A binding that starts with a character a text field would type (`n`, `/`, `shift+a`)
+        // must not take it from a focused field: Rune does not guard that itself, so text
+        // inputs carry the key context `TextInput` (see `apply_input_props`) and such bindings
+        // are guarded with `!TextInput`.
+        let typing = rune::KeySequence::parse(&keys)
+            .map_err(bad)?
+            .types_character();
+        let when = match (&b.when, typing) {
+            (Some(w), true) => Some(format!("({w}) && !TextInput")),
+            (Some(w), false) => Some(w.clone()),
+            (None, true) => Some("!TextInput".to_owned()),
+            (None, false) => None,
+        };
+        map = match when {
             Some(when) => map
-                .try_bind_when(&b.keys, when, b.action.as_str())
+                .try_bind_when(&keys, &when, b.action.as_str())
                 .map_err(bad)?,
-            None => map.try_bind(&b.keys, b.action.as_str()).map_err(bad)?,
+            None => map.try_bind(&keys, b.action.as_str()).map_err(bad)?,
         };
     }
     Ok(map)

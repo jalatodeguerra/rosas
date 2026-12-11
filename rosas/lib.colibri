@@ -1,4 +1,4 @@
-// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M1 (core).
+// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M2 (input).
 //
 //     import rosas as gui
 //
@@ -7,6 +7,9 @@
 // the difference (one `patch` line per render; the first render is a `replace_tree`). Nodes keep
 // their Rune `NodeId` while they stay in the tree. A view can embed another (`gui.view(child)`),
 // and `notify()` on any `Cx`, from a handler or from a coroutine, schedules a re-render.
+//
+// M2 adds text inputs (controlled, with Rune's seq/ack protocol), focus, key actions with
+// keymaps, scroll commands, a virtual list, drag events and the clipboard.
 
 import json
 import rosas_native
@@ -16,6 +19,62 @@ import wire
 
 // What a handler is. A struct, so that an element can hold "maybe a handler" as `Handler?`.
 pub struct Handler {
+    pub run: fn()
+}
+
+// A pointer drag that started on an element with `on_drag`. `phase` is "down", "move" or "up".
+// `x`/`y` and `start_x`/`start_y` are in the element's own points, `wx`/`wy` is the pointer in
+// the window, `dx`/`dy` the travel since the press. An "up" with `cancelled` set is an abort
+// (Escape, focus loss): do not drop on it.
+pub struct Drag {
+    pub phase: str
+    pub x: float
+    pub y: float
+    pub start_x: float
+    pub start_y: float
+    pub wx: float
+    pub wy: float
+    pub dx: float
+    pub dy: float
+    pub cancelled: bool
+}
+
+impl Drag {
+    pub fn is_down(self) -> bool => self.phase == "down"
+
+    pub fn is_move(self) -> bool => self.phase == "move"
+
+    pub fn is_up(self) -> bool => self.phase == "up"
+}
+
+// The scroll position of an element with `on_scroll` (points).
+pub struct Scroll {
+    pub x: float
+    pub y: float
+    pub max_x: float
+    pub max_y: float
+    pub viewport_w: float
+    pub viewport_h: float
+}
+
+// The place an element was laid out at, in window points (`El.on_layout`). Use it to find what
+// is under a point, for instance the drop target of a drag.
+pub struct Rect {
+    pub x: float
+    pub y: float
+    pub w: float
+    pub h: float
+}
+
+impl Rect {
+    pub fn contains(self, px: float, py: float) -> bool {
+        return px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+// One action an element handles (`El.on_action`).
+pub struct Act {
+    pub name: str
     pub run: fn()
 }
 
@@ -32,6 +91,14 @@ pub class El {
     view: View? = none
     id: int = 0
     handlers: bool = false
+    input: fn(str)? = none
+    submit: fn(str)? = none
+    focus: fn(bool)? = none
+    drag: fn(Drag)? = none
+    scrolled: fn(Scroll)? = none
+    laid: fn(Rect)? = none
+    acts: List[Act]? = none
+    controlled: bool = false
 }
 
 pub fn col() -> El => El { kind: "col" }
@@ -57,6 +124,40 @@ pub fn text(content: str) -> El {
     return e
 }
 
+// A single-line text field (Rune's `text_input`). Controlled when `.value(..)` is given: the
+// element then always shows what the view says, and `on_input` is how the view hears the user.
+// Without `.value` the field keeps its own text.
+pub fn input() -> El {
+    let e = El { kind: "text_input" }
+    e.st.push(.SingleLine)
+    e.st.push(.Px(10.0))
+    e.st.push(.Py(7.0))
+    e.st.push(.Radius(6.0))
+    e.st.push(.Fill("#1e1e24"))
+    e.st.push(.BorderWidth(1.0))
+    e.st.push(.BorderColor("#44444e"))
+    e.st.push(.Color("#e8e8ee"))
+    e.st.push(.Cursor("text"))
+    return e
+}
+
+// A multi-line text field: Enter inserts a line break, Ctrl+Enter submits (`on_submit`).
+pub fn textarea() -> El {
+    let e = El { kind: "text_input" }
+    e.st.push(.Px(10.0))
+    e.st.push(.Py(7.0))
+    e.st.push(.Radius(6.0))
+    e.st.push(.Fill("#1e1e24"))
+    e.st.push(.BorderWidth(1.0))
+    e.st.push(.BorderColor("#44444e"))
+    e.st.push(.Color("#e8e8ee"))
+    e.st.push(.Cursor("text"))
+    e.st.push(.NewlineOnReturn)
+    e.st.push(.MinH(72.0))
+    e.st.push(.WrapText)
+    return e
+}
+
 // A child view: `render` of `v` runs at its place in the tree, with a `Cx` of its own whose
 // `notify()` re-renders the whole app. Give it a `.key()` to keep it when siblings move.
 pub fn view(v: View) -> El => El { kind: "view", view: some(v) }
@@ -71,6 +172,7 @@ pub fn button(label: str) -> El {
     e.st.push(.Radius(6.0))
     e.st.push(.Fill("#3b6cf6"))
     e.st.push(.Cursor("pointer"))
+    e.st.push(.Focusable(true))
     e.children.push(text(label).color("#ffffff"))
     return e
 }
@@ -362,6 +464,111 @@ impl El {
         return self
     }
 
+    // ---- text input ----
+
+    // The text of a controlled input. Whatever the user types arrives in `on_input`; keep it in
+    // the view's state and pass it back here.
+    pub fn value(self, v: str) -> El {
+        self.st.push(.Value(v))
+        self.controlled = true
+        return self
+    }
+
+    pub fn placeholder(self, p: str) -> El {
+        self.st.push(.Placeholder(p))
+        return self
+    }
+
+    // Shows dots instead of the text.
+    pub fn secure(self) -> El {
+        self.st.push(.Secure)
+        return self
+    }
+
+    pub fn read_only(self) -> El {
+        self.st.push(.ReadOnly)
+        return self
+    }
+
+    pub fn max_len(self, n: int) -> El {
+        self.st.push(.MaxLen(n))
+        return self
+    }
+
+    // Called with the whole new text after each edit (`cx.input_handler` makes one that also
+    // re-renders).
+    pub fn on_input(self, f: fn(str)) -> El {
+        self.input = some(f)
+        self.handlers = true
+        self.st.push(.OnInput)
+        return self
+    }
+
+    // Called with the text when the user presses Enter in a single-line input.
+    pub fn on_submit(self, f: fn(str)) -> El {
+        self.submit = some(f)
+        self.handlers = true
+        self.st.push(.OnSubmit)
+        return self
+    }
+
+    // ---- focus ----
+
+    // Called with `true` when the element gets keyboard focus and `false` when it loses it.
+    pub fn on_focus(self, f: fn(bool)) -> El {
+        self.focus = some(f)
+        self.handlers = true
+        self.st.push(.OnFocus)
+        return self
+    }
+
+    // Whether Tab and clicks can focus the element (buttons and inputs are focusable already;
+    // `focusable(true)` makes a plain box a Tab stop, `focusable(false)` removes one).
+    pub fn focusable(self, f: bool) -> El {
+        self.st.push(.Focusable(f))
+        return self
+    }
+
+    // ---- actions, drag, scroll ----
+
+    // Handles the keymap action `name` (see `gui.keymap`). An action goes to the focused element
+    // and up its ancestors, to the first one that handles it; with nothing focused it starts at
+    // the root element. Put window-wide actions on the root element of the root view.
+    pub fn on_action(self, name: str, h: Handler) -> El {
+        if let some(l) = self.acts {
+            l.push(Act { name: name, run: h.run })
+        } else {
+            self.acts = some([Act { name: name, run: h.run }])
+        }
+        self.handlers = true
+        self.st.push(.Action(name))
+        return self
+    }
+
+    // A pointer drag that starts on this element: down, then moves, then up (see `Drag`).
+    pub fn on_drag(self, f: fn(Drag)) -> El {
+        self.drag = some(f)
+        self.handlers = true
+        self.st.push(.OnDrag)
+        return self
+    }
+
+    // Called with the element's rectangle in the window whenever it is laid out somewhere new.
+    pub fn on_layout(self, f: fn(Rect)) -> El {
+        self.laid = some(f)
+        self.handlers = true
+        self.st.push(.WantRect)
+        return self
+    }
+
+    // Called when the scroll offset of this (scrolling) element changes.
+    pub fn on_scroll(self, f: fn(Scroll)) -> El {
+        self.scrolled = some(f)
+        self.handlers = true
+        self.st.push(.OnScroll)
+        return self
+    }
+
     pub fn disabled(self) -> El {
         self.st.push(.Disabled)
         return self
@@ -391,6 +598,7 @@ pub interface View {
 pub class Cx {
     dirty: bool = true
     parent: Cx? = none
+    surface: Surface? = none
 }
 
 impl Cx {
@@ -419,6 +627,105 @@ impl Cx {
         }
     }
 
+    // The same for `El.on_input` / `El.on_submit`.
+    pub fn input_handler[V](self, view: V, f: fn(V, str)) -> fn(str) {
+        return fn(t: str) {
+            f(view, t)
+            self.notify()
+        }
+    }
+
+    // The same for `El.on_focus`.
+    pub fn focus_handler[V](self, view: V, f: fn(V, bool)) -> fn(bool) {
+        return fn(h: bool) {
+            f(view, h)
+            self.notify()
+        }
+    }
+
+    // The same for `El.on_drag`.
+    pub fn drag_handler[V](self, view: V, f: fn(V, Drag)) -> fn(Drag) {
+        return fn(d: Drag) {
+            f(view, d)
+            self.notify()
+        }
+    }
+
+    // The same for `El.on_layout`.
+    pub fn layout_handler[V](self, view: V, f: fn(V, Rect)) -> fn(Rect) {
+        return fn(r: Rect) {
+            f(view, r)
+            self.notify()
+        }
+    }
+
+    // The same for `El.on_scroll`.
+    pub fn scroll_handler[V](self, view: V, f: fn(V, Scroll)) -> fn(Scroll) {
+        return fn(d: Scroll) {
+            f(view, d)
+            self.notify()
+        }
+    }
+
+    // ---- commands to the window ----
+    //
+    // Each runs after the next render, so a node created in the same handler can be named. A key
+    // that no element has (any more) is ignored.
+
+    // Gives keyboard focus to the element with this `.key()`.
+    pub fn focus(self, key: str) {
+        self.command(PendingCmd { kind: "focus", key: key })
+    }
+
+    // Takes keyboard focus away.
+    pub fn blur(self) {
+        self.command(PendingCmd { kind: "blur" })
+    }
+
+    // Scrolls the scrolling element with this key to (x, y) points from its top-left.
+    pub fn scroll_to(self, key: str, x: float, y: float) {
+        self.command(PendingCmd { kind: "scroll_to", key: key, x: x, y: y })
+    }
+
+    // Like `scroll_to`, without the easing.
+    pub fn scroll_to_now(self, key: str, x: float, y: float) {
+        self.command(PendingCmd { kind: "scroll_to_now", key: key, x: x, y: y })
+    }
+
+    // Scrolls whatever scrolls around the element with this key until it is visible.
+    pub fn scroll_into_view(self, key: str) {
+        self.command(PendingCmd { kind: "scroll_into_view", key: key })
+    }
+
+    // Puts text on the clipboard.
+    pub fn copy(self, text: str) {
+        self.command(PendingCmd { kind: "raw", line: wire.cmd_set_clipboard(text) })
+    }
+
+    // Reads the clipboard text. Not a blocking call (the window answers through the event loop):
+    // `f` runs later with the text, or `none` when there is none.
+    pub fn read_clipboard(self, f: fn(str?)) {
+        if let some(s) = self.surface {
+            s.clip.push(f)
+        }
+        self.command(PendingCmd { kind: "raw", line: wire.cmd_get_clipboard() })
+    }
+
+    // Replaces the window's keymap.
+    pub fn set_keymap(self, km: Keymap) {
+        self.command(PendingCmd { kind: "raw", line: km.line() })
+    }
+
+    fn command(self, c: PendingCmd) {
+        if let some(s) = self.surface {
+            let was_idle = s.pending.len() == 0
+            s.pending.push(c)
+            if was_idle {
+                rosas_native.wake()
+            }
+        }
+    }
+
     // Embeds `v` as a child view (same as `gui.view(v)`).
     pub fn child(self, v: View) -> El => view(v)
 
@@ -437,11 +744,51 @@ impl Cx {
     }
 }
 
+// ---- keymaps ----
+
+// One key binding: a key sequence in Rune's syntax ("ctrl-s", "shift-tab", "g g", "n", "escape")
+// and the name of the action it triggers.
+pub struct Bind {
+    pub keys: str
+    pub action: str
+}
+
+pub fn bind(keys: str, action: str) -> Bind => Bind { keys: keys, action: action }
+
+// A set of bindings for the window. While a text field has focus, keys that type a character
+// (a plain `n`) are never taken from it; chords (`ctrl-s`) and Escape/Tab/function keys are.
+pub class Keymap {
+    pairs: List[str] = []
+}
+
+impl Keymap {
+    pub fn line(self) -> str => wire.cmd_set_keymap(self.pairs)
+}
+
+pub fn keymap(binds: List[Bind]) -> Keymap {
+    let km = Keymap {}
+    for b in binds {
+        km.pairs.push(b.keys)
+        km.pairs.push(b.action)
+    }
+    return km
+}
+
+// A command that waits for the next render (`kind`: "focus", "blur", "scroll_to",
+// "scroll_to_now", "scroll_into_view" resolve `key` to a node; "raw" sends `line`).
+pub struct PendingCmd {
+    pub kind: str
+    pub key: str = ""
+    pub x: float = 0.0
+    pub y: float = 0.0
+    pub line: str = ""
+}
+
 // Replaces every `gui.view(v)` element by what `v` renders (recursively), so the tree that is
 // diffed has plain elements only. The rendered root takes the key of the `view` element, if any.
 fn resolve(e: El, cx: Cx) -> El {
     if let some(v) = e.view {
-        let child_cx = Cx { parent: some(cx) }
+        let child_cx = Cx { parent: some(cx), surface: cx.surface }
         let r = resolve(v.render(child_cx), child_cx)
         if let some(k) = e.key {
             r.key = some(k)
@@ -475,6 +822,16 @@ pub class Surface {
     full: bool = false
     press: Map[int, fn()] = Map[int, fn()]()
     hover: Map[int, fn(bool)] = Map[int, fn(bool)]()
+    input: Map[int, fn(str)] = Map[int, fn(str)]()
+    submit: Map[int, fn(str)] = Map[int, fn(str)]()
+    focus: Map[int, fn(bool)] = Map[int, fn(bool)]()
+    drag: Map[int, fn(Drag)] = Map[int, fn(Drag)]()
+    scrolled: Map[int, fn(Scroll)] = Map[int, fn(Scroll)]()
+    laid: Map[int, fn(Rect)] = Map[int, fn(Rect)]()
+    act: Map[str, fn()] = Map[str, fn()]()
+    ack: Map[int, int] = Map[int, int]()
+    pending: List[PendingCmd] = []
+    clip: List[fn(str?)] = []
 }
 
 impl Surface {
@@ -488,12 +845,128 @@ impl Surface {
     // Was the last line a `replace_tree`?
     pub fn was_full(self) -> bool => self.full
 
+    // The Rune node id of the element with this key, in the tree Rune holds (the first in tree
+    // order if several views use the same key).
+    pub fn find(self, key: str) -> int? {
+        if let some(o) = self.old {
+            return find_in(o, key)
+        }
+        return none
+    }
+
+    // The lines for the commands queued by `cx.focus`, `cx.scroll_to`, ... (and forgets them).
+    pub fn flush(self) -> List[str] {
+        let lines: List[str] = []
+        let cmds = self.pending
+        self.pending = []
+        for c in cmds {
+            if c.kind == "raw" {
+                lines.push(c.line)
+            } else if c.kind == "blur" {
+                lines.push(wire.cmd_blur())
+            } else if let some(id) = self.find(c.key) {
+                if c.kind == "focus" {
+                    lines.push(wire.cmd_focus(id))
+                } else if c.kind == "scroll_to" {
+                    lines.push(wire.cmd_scroll_to(id, c.x, c.y, false))
+                } else if c.kind == "scroll_to_now" {
+                    lines.push(wire.cmd_scroll_to(id, c.x, c.y, true))
+                } else if c.kind == "scroll_into_view" {
+                    lines.push(wire.cmd_scroll_into_view(id))
+                }
+            }
+        }
+        return lines
+    }
+
+    // Runs the handler an event from Rune is for. Handlers re-render through their `Cx`.
+    pub fn handle(self, ev: wire.Event) {
+        if ev.kind == "clipboard" {
+            if self.clip.len() > 0 {
+                let f = self.clip.remove(0)
+                f(ev.text)
+            }
+            return
+        }
+        let id = ev.id or -1
+        if ev.kind == "press" {
+            if let some(run) = self.press.get(id) {
+                run()
+            }
+        } else if ev.kind == "hover" {
+            if let some(f) = self.hover.get(id) {
+                f(ev.hovered or false)
+            }
+        } else if ev.kind == "input" {
+            self.ack[id] = ev.seq or 0
+            if let some(f) = self.input.get(id) {
+                f(ev.value or "")
+            }
+        } else if ev.kind == "submit" {
+            self.ack[id] = ev.seq or 0
+            if let some(f) = self.submit.get(id) {
+                f(ev.value or "")
+            }
+        } else if ev.kind == "focus" {
+            if let some(f) = self.focus.get(id) {
+                f(ev.focused or false)
+            }
+        } else if ev.kind == "action" {
+            if let some(run) = self.act.get("{id}:{ev.action or ""}") {
+                run()
+            }
+        } else if ev.kind == "drag" {
+            if let some(f) = self.drag.get(id) {
+                f(Drag {
+                    phase: ev.phase or "move"
+                    x: ev.x or 0.0
+                    y: ev.y or 0.0
+                    start_x: ev.start_x or 0.0
+                    start_y: ev.start_y or 0.0
+                    wx: ev.wx or 0.0
+                    wy: ev.wy or 0.0
+                    dx: ev.dx or 0.0
+                    dy: ev.dy or 0.0
+                    cancelled: ev.cancelled or false
+                })
+            }
+        } else if ev.kind == "scroll" {
+            if let some(f) = self.scrolled.get(id) {
+                f(Scroll {
+                    x: ev.x or 0.0
+                    y: ev.y or 0.0
+                    max_x: ev.max_x or 0.0
+                    max_y: ev.max_y or 0.0
+                    viewport_w: ev.viewport_w or 0.0
+                    viewport_h: ev.viewport_h or 0.0
+                })
+            }
+        } else if ev.kind == "layout_rect" {
+            if let some(f) = self.laid.get(id) {
+                if let some(r) = ev.rect {
+                    if r.len() >= 4 {
+                        f(Rect { x: r[0], y: r[1], w: r[2], h: r[3] })
+                    }
+                }
+            }
+        } else if ev.kind == "error" {
+            print("rosas: {ev.message or "unknown error"}")
+        }
+    }
+
     // The NDJSON line that brings Rune from the previous tree to `root`: `replace_tree` the first
     // time (or when the root's kind changed), then a `patch` with only the differences, or `none`
     // when nothing changed. `root` must have no `view` elements left (see `App.run`).
     pub fn update(self, root: El) -> str? {
         self.press.clear()
         self.hover.clear()
+        self.input.clear()
+        self.submit.clear()
+        self.focus.clear()
+        self.drag.clear()
+        self.scrolled.clear()
+        self.laid.clear()
+        self.act.clear()
         self.ops = []
         root.st.push(.WFull)
         root.st.push(.HFull)
@@ -516,7 +989,25 @@ impl Surface {
     }
 }
 
+fn find_in(e: El, key: str) -> int? {
+    if let some(k) = e.key {
+        if k == key {
+            return some(e.id)
+        }
+    }
+    for c in e.children {
+        if let some(id) = find_in(c, key) {
+            return some(id)
+        }
+    }
+    return none
+}
+
 fn register(e: El, s: Surface) {
+    if e.controlled {
+        // What the app has seen of the user's typing: Rune ignores a value older than that.
+        e.st.push(.Ack(s.ack.get(e.id) or 0))
+    }
     if !e.handlers {
         return
     }
@@ -525,6 +1016,29 @@ fn register(e: El, s: Surface) {
     }
     if let some(f) = e.hover {
         s.hover[e.id] = f
+    }
+    if let some(f) = e.input {
+        s.input[e.id] = f
+    }
+    if let some(f) = e.submit {
+        s.submit[e.id] = f
+    }
+    if let some(f) = e.focus {
+        s.focus[e.id] = f
+    }
+    if let some(f) = e.drag {
+        s.drag[e.id] = f
+    }
+    if let some(f) = e.scrolled {
+        s.scrolled[e.id] = f
+    }
+    if let some(f) = e.laid {
+        s.laid[e.id] = f
+    }
+    if let some(l) = e.acts {
+        for a in l {
+            s.act["{e.id}:{a.name}"] = a.run
+        }
     }
 }
 
@@ -577,11 +1091,13 @@ fn diff_same(n: El, o: El, s: Surface) {
     if n.st != o.st {
         if n.kind == "text" && only_text_differs(n.st, o.st) {
             s.ops.push(wire.op_set_text(n.id, wire.text_of(n.st)))
+        } else if n.kind == "text_input" && only_value_differs(n.st, o.st) {
+            s.ops.push(wire.op_set_value(n.id, wire.value_of(n.st), wire.ack_of(n.st)))
         } else {
             s.ops.push(wire.op_set_props(n.id, wire.to_props(n.st)))
         }
     }
-    if n.kind != "text" && n.kind != "spacer" {
+    if n.kind != "text" && n.kind != "spacer" && n.kind != "text_input" {
         diff_children(n, o, s)
     }
 }
@@ -593,6 +1109,19 @@ fn only_text_differs(a: List[wire.Prop], b: List[wire.Prop]) -> bool {
     }
     for i in 0..a.len() {
         if a[i] != b[i] && !wire.both_text(a[i], b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+// The two lists differ, but only in the value of a controlled input and its acknowledged seq.
+fn only_value_differs(a: List[wire.Prop], b: List[wire.Prop]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] && !wire.both_value(a[i], b[i]) {
             return false
         }
     }
@@ -681,6 +1210,7 @@ fn diff_children(n: El, o: El, s: Surface) {
 
 pub class App {
     root: View? = none
+    km: Keymap? = none
 }
 
 impl App {
@@ -692,12 +1222,23 @@ impl App {
         return self
     }
 
+    // The window's key bindings (`gui.keymap([gui.bind("ctrl-s", "save")])`).
+    pub fn keymap(self, km: Keymap) -> App {
+        self.km = some(km)
+        return self
+    }
+
     // Runs until the window closes: render, send what changed, wait for an event, handle it,
     // repeat. A `notify` from a coroutine wakes the wait with a `wake` event.
     pub fn run(self) {
         let root = self.root.expect("App.window was not called")
-        let cx = Cx {}
         let surface = Surface.new()
+        let cx = Cx { surface: some(surface) }
+        if let some(km) = self.km {
+            if !send_line(km.line()) {
+                return
+            }
+        }
         while true {
             if cx.dirty {
                 cx.dirty = false
@@ -714,6 +1255,11 @@ impl App {
                     }
                 }
             }
+            if surface.pending.len() > 0 {
+                for line in surface.flush() {
+                    send_line(line)
+                }
+            }
             let line = rosas_native.next_event()
             let ev = wire.parse_event(line) or {
                 continue
@@ -721,23 +1267,105 @@ impl App {
             if ev.kind == "unmounted" {
                 break
             }
-            if ev.kind == "press" {
-                if let some(id) = ev.id {
-                    if let some(run) = surface.press.get(id) {
-                        run()
-                    }
-                }
-            }
-            if ev.kind == "hover" {
-                if let some(id) = ev.id {
-                    if let some(f) = surface.hover.get(id) {
-                        f(ev.hovered or false)
-                    }
-                }
-            }
-            if ev.kind == "error" {
-                print("rosas: {ev.message or "unknown error"}")
-            }
+            surface.handle(ev)
         }
+    }
+}
+
+fn send_line(line: str) -> bool {
+    rosas_native.send(line) or |e| {
+        print("rosas: Rune refused a command: {e}")
+        return false
+    }
+    return true
+}
+
+// ---- virtual list ----
+
+// A long list that renders only the rows near the viewport. Rows have one fixed height; the
+// rows above and below are replaced by two empty blocks of the right height, so the scroll bar
+// and `scroll_to` see the full length. Keep one in the view's state:
+//
+//     list: gui.VirtualList = gui.VirtualList.new("rows", 28.0)
+//     ...
+//     self.list.view(cx, items.len(), fn(i: int) -> gui.El { return gui.text(items[i]) })
+//
+// The row elements get the keys `row-0`, `row-1`, ... unless the row sets its own key. The
+// viewport height is read from Rune when the first scroll event arrives; `viewport(h)` says
+// what to assume before that.
+pub class VirtualList {
+    key: str
+    row_h: float
+    overscan: int = 8
+    offset: float = 0.0
+    vh: float = 600.0
+    first: int = 0
+    last: int = 0
+    count: int = 0
+}
+
+impl VirtualList {
+    pub fn new(key: str, row_h: float) -> VirtualList => VirtualList { key: key, row_h: row_h }
+
+    // The viewport height to assume until Rune reports it.
+    pub fn viewport(self, h: float) -> VirtualList {
+        self.vh = h
+        return self
+    }
+
+    // The first and the end (exclusive) of the rows drawn by the last `view` call.
+    pub fn first_drawn(self) -> int => self.first
+
+    pub fn end_drawn(self) -> int => self.last
+
+    // How many rows are above the viewport's top edge.
+    pub fn first_visible(self) -> int => int(self.offset / self.row_h)
+
+    // The scrolling element: `count` rows, `row(i)` makes row `i`.
+    pub fn view(self, cx: Cx, count: int, row: fn(int) -> El) -> El {
+        let top = int(self.offset / self.row_h) - self.overscan
+        let first = if top < 0 { 0 } else { top }
+        let bottom = int((self.offset + self.vh) / self.row_h) + 1 + self.overscan
+        let last = if bottom > count { count } else { bottom }
+        self.first = first
+        self.last = last
+        self.count = count
+        let body = col().key("{self.key}-body")
+        body.child(col().key("{self.key}-above").h(float(first) * self.row_h).shrink(0.0))
+        for i in first..last {
+            let r = row(i)
+            if let none = r.key {
+                r.key = some("row-{i}")
+            }
+            r.st.push(.H(self.row_h))
+            r.st.push(.Shrink(0.0))
+            body.child(r)
+        }
+        body.child(col().key("{self.key}-below").h(float(count - last) * self.row_h).shrink(0.0))
+        return scroll().key(self.key).child(body).on_scroll(fn(sc: Scroll) {
+            self.on_scroll(cx, sc)
+        })
+    }
+
+    fn on_scroll(self, cx: Cx, sc: Scroll) {
+        self.offset = sc.y
+        if sc.viewport_h > 0.0 {
+            self.vh = sc.viewport_h
+        }
+        // Re-render only when the rows that are drawn no longer cover the viewport with half
+        // the overscan to spare.
+        let vf = int(self.offset / self.row_h)
+        let vl = int((self.offset + self.vh) / self.row_h) + 1
+        let margin = self.overscan / 2
+        if (self.first > 0 && vf - self.first < margin) || (self.last < self.count && self.last - vl < margin) || vf < self.first || vl > self.last {
+            cx.notify()
+        }
+    }
+
+    // Scrolls so that row `i` is at the top of the viewport.
+    pub fn scroll_to_row(self, cx: Cx, i: int) {
+        self.offset = float(i) * self.row_h
+        cx.scroll_to_now(self.key, 0.0, self.offset)
+        cx.notify()
     }
 }

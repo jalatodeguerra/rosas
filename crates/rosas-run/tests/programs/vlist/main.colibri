@@ -1,0 +1,33 @@
+// A 10,000-item list that renders only the rows near the viewport.
+import rosas as gui
+
+const COUNT = 10000
+
+class Big {
+    list: gui.VirtualList = gui.VirtualList.new("rows", 28.0).viewport(200.0)
+    renders: int = 0
+}
+
+impl gui.View for Big {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        self.renders += 1
+        return gui.col().gap(4).children([
+            gui.text("rows {self.list.first_drawn()}..{self.list.end_drawn()} of {COUNT} renders={self.renders}").key("status"),
+            gui.row().gap(8).children([
+                gui.button("jump").key("jump").on_press(cx.handler(self, fn(b: Big) {
+                    b.list.scroll_to_row(cx, 5000)
+                })),
+                gui.button("end").key("end").on_press(cx.handler(self, fn(b: Big) {
+                    b.list.scroll_to_row(cx, COUNT - 7)
+                })),
+            ]),
+            self.list.view(cx, COUNT, fn(i: int) -> gui.El {
+                return gui.text("item {i}")
+            }).h(200.0),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Big", Big {}).run()
+}

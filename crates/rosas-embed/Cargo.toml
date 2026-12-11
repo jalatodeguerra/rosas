@@ -25,3 +25,6 @@ rune = { workspace = true, default-features = true }
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 unsafe_code = "deny"
+
+[lints.clippy]
+large_enum_variant = "allow" # as in upstream's workspace lints

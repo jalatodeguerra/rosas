@@ -199,6 +199,8 @@ fn apply_input_props(out: El, id: NodeId, props: &NodeProps) -> El {
         out = out.input_mode(mode.to_rune());
     }
 
+    // ROSAS: lets keymap bindings that type a character be switched off while a field has focus.
+    out = out.key_context("TextInput");
     out = out
         .on_edit_opt(edit_access_opt(move |s: &mut EmbedState| {
             s.input_edit_mut(id)

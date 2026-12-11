@@ -1,0 +1,49 @@
+// Drag a card between columns: the drop target is found from the columns' laid-out rectangles.
+import rosas as gui
+
+class Board {
+    col: int = 0
+    log: str = ""
+    rects: List[gui.Rect] = [
+        gui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        gui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+        gui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    ]
+    ghost_dx: float = 0.0
+}
+
+impl gui.View for Board {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let cols = gui.row().key("cols").gap(10).pad(10)
+        for i in 0..3 {
+            let column = gui.col().key("c{i}").w(120.0).h(200.0).pad(8).fill("#222230")
+                .on_layout(cx.layout_handler(self, fn(b: Board, r: gui.Rect) {
+                    b.rects[i] = r
+                }))
+            if self.col == i {
+                column.child(gui.stack().key("card").w(100.0).h(40.0).fill("#3b6cf6")
+                    .on_drag(cx.drag_handler(self, fn(b: Board, d: gui.Drag) {
+                        b.log = "{b.log}{d.phase} "
+                        b.ghost_dx = d.dx
+                        if d.is_up() && !d.cancelled {
+                            for j in 0..3 {
+                                if b.rects[j].contains(d.wx, d.wy) {
+                                    b.col = j
+                                }
+                            }
+                            b.ghost_dx = 0.0
+                        }
+                    })))
+            }
+            cols.child(column)
+        }
+        return gui.col().children([
+            gui.text("col={self.col} log={self.log}dx={self.ghost_dx}").key("status"),
+            cols,
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Board", Board {}).run()
+}

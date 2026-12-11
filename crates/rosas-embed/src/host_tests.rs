@@ -425,3 +425,15 @@ fn json_command_and_event_wire_round_trip() {
     assert!(!dispatch_ndjson_line(&handle, r#"{"cmd":"unmount"}"#).unwrap());
     assert!(!handle.is_mounted());
 }
+
+#[test]
+fn keymap_accepts_dash_joined_chords() {
+    use crate::host::normalize_keys;
+    assert_eq!(normalize_keys("ctrl-s"), "ctrl+s");
+    assert_eq!(normalize_keys("ctrl-shift-tab"), "ctrl+shift+tab");
+    assert_eq!(normalize_keys("g g"), "g g");
+    assert_eq!(normalize_keys("ctrl+s"), "ctrl+s");
+    assert_eq!(normalize_keys("ctrl--"), "ctrl+-");
+    assert_eq!(normalize_keys("-"), "-");
+    assert_eq!(normalize_keys("ctrl-k ctrl-c"), "ctrl+k ctrl+c");
+}

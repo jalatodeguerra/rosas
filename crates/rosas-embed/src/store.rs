@@ -40,12 +40,15 @@ impl ControlledInput {
         let mut edit = TextEdit::new(props.value.as_deref().unwrap_or(""));
         edit.set_single_line(props.single_line);
         edit.set_secure(props.secure);
+        edit.set_return_inserts_newline(props.newline_on_return);
         Self { edit, seq: 0 }
     }
 
     fn sync_flags(&mut self, props: &NodeProps) {
         self.edit.set_single_line(props.single_line);
         self.edit.set_secure(props.secure);
+        self.edit
+            .set_return_inserts_newline(props.newline_on_return);
     }
 
     /// Synchronizes an external controlled value update against `self.seq`.
