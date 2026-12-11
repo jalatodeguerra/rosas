@@ -99,6 +99,8 @@ pub class El {
     laid: fn(Rect)? = none
     acts: List[Act]? = none
     controlled: bool = false
+    recipe: fn(El)? = none
+    opts: Map[str, str]? = none
 }
 
 pub fn col() -> El => El { kind: "col" }
@@ -161,6 +163,15 @@ pub fn textarea() -> El {
 // A child view: `render` of `v` runs at its place in the tree, with a `Cx` of its own whose
 // `notify()` re-renders the whole app. Give it a `.key()` to keep it when siblings move.
 pub fn view(v: View) -> El => El { kind: "view", view: some(v) }
+
+// A component: an element whose props and children are made by `build` when the app resolves
+// the tree for a render, not when it is created. That lets the builder calls that follow
+// (`.key()`, `.w(..)`, `.opt("variant", "primary")`, `.on_press(..)`) be made in any order:
+// `build(e)` runs last, sees the options and the key, and fills `e` with the props and children
+// of the component; whatever the caller set on the element itself comes after those (so it
+// wins over the component's defaults) and its handlers win too. The kit's controls are made
+// this way; see `rosas-kit`.
+pub fn component(kind: str, build: fn(El)) -> El => El { kind: kind, recipe: some(build) }
 
 // A pressable box with a label: the first control of the kit that will come later.
 pub fn button(label: str) -> El {
@@ -571,11 +582,52 @@ impl El {
 
     pub fn disabled(self) -> El {
         self.st.push(.Disabled)
+        return self.opt("disabled", "1")
+    }
+
+    pub fn disabled_if(self, yes: bool) -> El {
+        if yes {
+            return self.disabled()
+        }
         return self
     }
 
+    pub fn is_disabled(self) -> bool => self.get_opt("disabled") == "1"
+
+    // ---- component options (see `component`) ----
+
+    // A named setting for the component's `build`, set before it runs.
+    pub fn opt(self, name: str, value: str) -> El {
+        if let some(m) = self.opts {
+            m[name] = value
+        } else {
+            let m = Map[str, str]()
+            m[name] = value
+            self.opts = some(m)
+        }
+        return self
+    }
+
+    // The option `name`, or "" when it was not set.
+    pub fn get_opt(self, name: str) -> str {
+        if let some(m) = self.opts {
+            return m.get(name) or ""
+        }
+        return ""
+    }
+
+    // The key given with `.key()`, or "".
+    pub fn key_str(self) -> str => self.key or ""
+
     pub fn label(self, l: str) -> El {
         self.st.push(.Label(l))
+        return self
+    }
+
+    // The accessibility role: "button", "checkbox", "switch", "radio", "list", "list_item",
+    // "listbox", "option", "tab", "tab_list", "tab_panel", "dialog", "textbox", "separator", ...
+    pub fn role(self, r: str) -> El {
+        self.st.push(.Role(r))
         return self
     }
 
@@ -599,6 +651,18 @@ pub class Cx {
     dirty: bool = true
     parent: Cx? = none
     surface: Surface? = none
+    ui: UiState = UiState {}
+}
+
+// What every `Cx` of a window shares: the theme, the small bits of state kit components keep for
+// themselves (hover, an open menu, a tooltip's timer), and the overlay layer collected while
+// rendering. Components name their state with their key.
+pub class UiState {
+    theme: Theme = Theme.light()
+    flags: Map[str, bool] = Map[str, bool]()
+    nums: Map[str, float] = Map[str, float]()
+    strs: Map[str, str] = Map[str, str]()
+    layers: List[El] = []
 }
 
 impl Cx {
@@ -729,6 +793,109 @@ impl Cx {
         }
     }
 
+    // ---- theme and kit state ----
+
+    // The window's theme (`App.theme`, `set_theme`).
+    pub fn theme(self) -> Theme => self.ui.theme
+
+    // Switches the theme and re-renders.
+    pub fn set_theme(self, t: Theme) {
+        self.ui.theme = t
+        self.notify()
+    }
+
+    // Small named state that outlives a render. The setters re-render only when the value
+    // changes (call them from handlers); `put_*` store without re-rendering (for use inside
+    // `render` or a component's `build`).
+    pub fn get_flag(self, name: str) -> bool => self.ui.flags.get(name) or false
+
+    pub fn set_flag(self, name: str, v: bool) {
+        if self.get_flag(name) != v {
+            self.ui.flags[name] = v
+            self.notify()
+        }
+    }
+
+    pub fn put_flag(self, name: str, v: bool) {
+        self.ui.flags[name] = v
+    }
+
+    pub fn get_num(self, name: str, default: float) -> float => self.ui.nums.get(name) or default
+
+    pub fn set_num(self, name: str, v: float) {
+        if let some(c) = self.ui.nums.get(name) {
+            if c == v {
+                return
+            }
+        }
+        self.ui.nums[name] = v
+        self.notify()
+    }
+
+    pub fn put_num(self, name: str, v: float) {
+        self.ui.nums[name] = v
+    }
+
+    pub fn get_str(self, name: str, default: str) -> str => self.ui.strs.get(name) or default
+
+    pub fn set_str(self, name: str, v: str) {
+        if let some(c) = self.ui.strs.get(name) {
+            if c == v {
+                return
+            }
+        }
+        self.ui.strs[name] = v
+        self.notify()
+    }
+
+    pub fn put_str(self, name: str, v: str) {
+        self.ui.strs[name] = v
+    }
+
+    // The size of the window in points as last laid out (a large value before the first layout).
+    pub fn window_w(self) -> float => self.get_num("win.w", 100000.0)
+
+    pub fn window_h(self) -> float => self.get_num("win.h", 100000.0)
+
+    // Puts `e` in the window's top layer: it is added as the last child of the root element
+    // (absolutely positioned, in window points), so it paints over and takes clicks before
+    // everything else. For popups, menus, dialogs and toasts.
+    pub fn overlay(self, e: El) {
+        self.ui.layers.push(e)
+    }
+
+    // Runs `f` after `secs` of (scheduler) time, in a coroutine, then re-renders.
+    pub fn after(self, secs: float, f: fn()) {
+        let me = self
+        go fn() {
+            wait(secs)
+            f()
+            me.notify()
+        }()
+    }
+
+    // Handlers with the value a control reports (they re-render, like `handler`).
+    pub fn bool_handler[V](self, view: V, f: fn(V, bool)) -> fn(bool) {
+        return fn(b: bool) {
+            f(view, b)
+            self.notify()
+        }
+    }
+
+    pub fn int_handler[V](self, view: V, f: fn(V, int)) -> fn(int) {
+        return fn(i: int) {
+            f(view, i)
+            self.notify()
+        }
+    }
+
+    pub fn float_handler[V](self, view: V, f: fn(V, float)) -> fn(float) {
+        return fn(x: float) {
+            f(view, x)
+            self.notify()
+        }
+    }
+
     // Embeds `v` as a child view (same as `gui.view(v)`).
     pub fn child(self, v: View) -> El => view(v)
 
@@ -754,9 +921,14 @@ impl Cx {
 pub struct Bind {
     pub keys: str
     pub action: str
+    pub when: str = ""
 }
 
 pub fn bind(keys: str, action: str) -> Bind => Bind { keys: keys, action: action }
+
+// A binding that only applies where Rune's context predicate holds. A text field has the
+// context `TextInput`, so `bind_when("down", "next", "!TextInput")` leaves Down to the field.
+pub fn bind_when(keys: str, action: str, when: str) -> Bind => Bind { keys: keys, action: action, when: when }
 
 // A set of bindings for the window. While a text field has focus, keys that type a character
 // (a plain `n`) are never taken from it; chords (`ctrl-s`) and Escape/Tab/function keys are.
@@ -773,6 +945,7 @@ pub fn keymap(binds: List[Bind]) -> Keymap {
     for b in binds {
         km.pairs.push(b.keys)
         km.pairs.push(b.action)
+        km.pairs.push(b.when)
     }
     return km
 }
@@ -790,8 +963,9 @@ pub struct PendingCmd {
 // Replaces every `gui.view(v)` element by what `v` renders (recursively), so the tree that is
 // diffed has plain elements only. The rendered root takes the key of the `view` element, if any.
 fn resolve(e: El, cx: Cx) -> El {
+    expand(e)
     if let some(v) = e.view {
-        let child_cx = Cx { parent: some(cx), surface: cx.surface }
+        let child_cx = Cx { parent: some(cx), surface: cx.surface, ui: cx.ui }
         let r = resolve(v.render(child_cx), child_cx)
         if let some(k) = e.key {
             r.key = some(k)
@@ -802,6 +976,70 @@ fn resolve(e: El, cx: Cx) -> El {
         e.children[i] = resolve(e.children[i], cx)
     }
     return e
+}
+
+// Runs the recipe of a component element (`component`): what it makes goes first, what the
+// caller added to the element goes after it and its handlers replace the component's.
+fn expand(e: El) {
+    if let some(build) = e.recipe {
+        e.recipe = none
+        let st = e.st
+        let kids = e.children
+        let press = e.press
+        let hover = e.hover
+        let input = e.input
+        let submit = e.submit
+        let focus = e.focus
+        let drag = e.drag
+        let scrolled = e.scrolled
+        let laid = e.laid
+        let acts = e.acts
+        e.st = []
+        e.children = []
+        e.acts = none
+        build(e)
+        for p in st {
+            e.st.push(p)
+        }
+        for k in kids {
+            e.children.push(k)
+        }
+        if let some(h) = press {
+            e.press = some(h)
+        }
+        if let some(h) = hover {
+            e.hover = some(h)
+        }
+        if let some(h) = input {
+            e.input = some(h)
+        }
+        if let some(h) = submit {
+            e.submit = some(h)
+        }
+        if let some(h) = focus {
+            e.focus = some(h)
+        }
+        if let some(h) = drag {
+            e.drag = some(h)
+        }
+        if let some(h) = scrolled {
+            e.scrolled = some(h)
+        }
+        if let some(h) = laid {
+            e.laid = some(h)
+        }
+        if let some(l) = acts {
+            for a in l {
+                e.on_action(a.name, Handler { run: a.run })
+            }
+        }
+        // A component that wants Enter to press it (`ui.keymap` binds Enter to `ui.activate`).
+        if e.get_opt("activate") == "1" && !e.is_disabled() {
+            if let some(h) = e.press {
+                e.on_action("ui.activate", Handler { run: h.run })
+            }
+        }
+    }
 }
 
 // How many elements the tree has (the root counts).
@@ -1214,6 +1452,7 @@ fn diff_children(n: El, o: El, s: Surface) {
 pub class App {
     root: View? = none
     km: Keymap? = none
+    th: Theme? = none
 }
 
 impl App {
@@ -1222,6 +1461,14 @@ impl App {
     // M1 has one window, and its title is fixed by the host (`rosas-run`).
     pub fn window(self, title: str, root: View) -> App {
         self.root = some(root)
+        return self
+    }
+
+    // The window's theme. The root element is filled with its `bg`; `cx.theme()` returns it and
+    // `cx.set_theme(..)` switches it at run time. Without this call `cx.theme()` is the light
+    // theme and the window keeps Rune's own background.
+    pub fn theme(self, t: Theme) -> App {
+        self.th = some(t)
         return self
     }
 
@@ -1237,6 +1484,11 @@ impl App {
         let root = self.root.expect("App.window was not called")
         let surface = Surface.new()
         let cx = Cx { surface: some(surface) }
+        let mut themed = false
+        if let some(t) = self.th {
+            themed = true
+            cx.ui.theme = t
+        }
         if let some(km) = self.km {
             if !send_line(km.line()) {
                 return
@@ -1245,7 +1497,29 @@ impl App {
         while true {
             if cx.dirty {
                 cx.dirty = false
+                cx.ui.layers = []
                 let tree = resolve(root.render(cx), cx)
+                // Popups, dialogs and toasts made while rendering go on top (resolving one may
+                // make more).
+                let mut li = 0
+                while li < cx.ui.layers.len() {
+                    tree.child(resolve(cx.ui.layers[li], cx))
+                    li += 1
+                }
+                // The window size, for popups that must stay on screen (`cx.window_w()`).
+                if let none = tree.laid {
+                    tree.on_layout(fn(r: Rect) {
+                        cx.set_num("win.w", r.w)
+                        cx.set_num("win.h", r.h)
+                    })
+                }
+                if themed {
+                    let st = tree.st
+                    tree.st = [.Fill(cx.ui.theme.bg)]
+                    for p in st {
+                        tree.st.push(p)
+                    }
+                }
                 if let some(line) = surface.update(tree) {
                     rosas_native.send(line) or |e| {
                         print("rosas: Rune refused an update: {e}")
@@ -1377,4 +1651,241 @@ impl VirtualList {
         cx.scroll_to_now(self.key, 0.0, self.offset)
         cx.notify()
     }
+}
+
+// ---- theme ----
+
+// Design tokens: colours by role, a spacing scale, radii and a type scale. A `Theme` is plain
+// data: the kit reads it through `cx.theme()`, and an app may build its own or change one:
+//
+//     let t = gui.Theme.dark()
+//     t.accent = "#0a84ff"        // any field can be assigned
+//     let t2 = gui.Theme.light().with_accent("#d6336c")   // derives hover/soft/ring from one colour
+//
+// Colours are `#rrggbb` or `#rrggbbaa` strings (what Rune takes). Rune's embedding protocol has
+// no shadow property, so "elevation" is a lighter surface plus a border (`raised`, `border`).
+pub class Theme {
+    pub name: str = "light"
+    pub dark: bool = false
+    // surfaces
+    pub bg: str = "#f7f7f8"
+    pub surface: str = "#ffffff"
+    pub surface_hover: str = "#f0f0f3"
+    pub surface_active: str = "#e7e7eb"
+    pub raised: str = "#ffffff"
+    pub overlay: str = "#0c0c1066"
+    // ink
+    pub text: str = "#16161a"
+    pub text_muted: str = "#62626e"
+    pub text_faint: str = "#9a9aa5"
+    pub text_on_accent: str = "#ffffff"
+    pub text_disabled: str = "#a9a9b3"
+    pub bg_disabled: str = "#efeff2"
+    // lines
+    pub border: str = "#e3e3e8"
+    pub border_strong: str = "#cdcdd5"
+    pub focus_ring: str = "#5e6ad2"
+    // roles
+    pub accent: str = "#5e6ad2"
+    pub accent_hover: str = "#4f5bc4"
+    pub accent_active: str = "#444fb0"
+    pub accent_soft: str = "#eceefb"
+    pub accent_text: str = "#4a56b8"
+    pub danger: str = "#d93036"
+    pub danger_hover: str = "#c42a2f"
+    pub danger_active: str = "#ac2428"
+    pub danger_soft: str = "#fdecec"
+    pub danger_text: str = "#c42a2f"
+    pub success: str = "#1f7a4f"
+    pub success_soft: str = "#e6f5ed"
+    pub warning: str = "#8a5207"
+    pub warning_soft: str = "#fbf1de"
+    // spacing scale (points): s1 .. s6
+    pub s1: float = 4.0
+    pub s2: float = 8.0
+    pub s3: float = 12.0
+    pub s4: float = 16.0
+    pub s5: float = 24.0
+    pub s6: float = 32.0
+    // radii
+    pub r_sm: float = 4.0
+    pub r_md: float = 6.0
+    pub r_lg: float = 10.0
+    // type scale (points)
+    pub t_xs: float = 11.0
+    pub t_sm: float = 12.0
+    pub t_md: float = 13.0
+    pub t_lg: float = 15.0
+    pub t_xl: float = 19.0
+    pub t_2xl: float = 26.0
+    // control heights
+    pub h_sm: float = 26.0
+    pub h_md: float = 32.0
+    pub h_lg: float = 40.0
+}
+
+impl Theme {
+    pub fn light() -> Theme => Theme {}
+
+    pub fn dark() -> Theme {
+        return Theme {
+            name: "dark"
+            dark: true
+            bg: "#0e0e10"
+            surface: "#161618"
+            surface_hover: "#1f1f23"
+            surface_active: "#28282e"
+            raised: "#1c1c20"
+            overlay: "#000000a6"
+            text: "#ececf0"
+            text_muted: "#9d9da8"
+            text_faint: "#6d6d78"
+            text_on_accent: "#ffffff"
+            text_disabled: "#5a5a64"
+            bg_disabled: "#1b1b1f"
+            border: "#2a2a30"
+            border_strong: "#3b3b44"
+            focus_ring: "#8a93f0"
+            accent: "#5e6ad2"
+            accent_hover: "#5562cc"
+            accent_active: "#4f5bc4"
+            accent_soft: "#23254a"
+            accent_text: "#a3abf3"
+            danger: "#d93036"
+            danger_hover: "#c42a2f"
+            danger_active: "#c42a2f"
+            danger_soft: "#3a1a1c"
+            danger_text: "#ff8a8e"
+            success: "#3fb27f"
+            success_soft: "#173226"
+            warning: "#e0a13a"
+            warning_soft: "#3a2c12"
+        }
+    }
+
+    // The theme with this name: "dark" or anything else (light).
+    pub fn named(name: str) -> Theme => if name == "dark" { Theme.dark() } else { Theme.light() }
+
+    // Replaces the accent colour and derives the states that depend on it (hover, pressed, the
+    // soft tint, the text colour on the tint, the focus ring) from it and the theme's surface.
+    pub fn with_accent(self, c: str) -> Theme {
+        self.accent = c
+        self.text_on_accent = self.on(c)
+        if self.dark {
+            self.accent_hover = mix(c, "#ffffff", 0.14)
+            self.accent_active = mix(c, "#000000", 0.12)
+            self.accent_soft = mix(self.surface, c, 0.22)
+            self.accent_text = readable(c, "#ffffff", self.accent_soft, 0.5)
+            self.focus_ring = mix(c, "#ffffff", 0.3)
+        } else {
+            self.accent_hover = mix(c, "#000000", 0.1)
+            self.accent_active = mix(c, "#000000", 0.2)
+            self.accent_soft = mix(self.surface, c, 0.1)
+            self.accent_text = readable(c, "#000000", self.accent_soft, 0.2)
+            self.focus_ring = c
+        }
+        return self
+    }
+
+    // The text/background pairs of the theme that fall under the WCAG AA contrast of 4.5, as
+    // "text on surface 3.9" lines (empty when all is fine). Use it on an overridden theme.
+    pub fn low_contrast(self) -> List[str] {
+        let pairs = [
+            ["text", self.text, "bg", self.bg],
+            ["text", self.text, "surface", self.surface],
+            ["text", self.text, "raised", self.raised],
+            ["text_muted", self.text_muted, "bg", self.bg],
+            ["text_muted", self.text_muted, "surface", self.surface],
+            ["text_muted", self.text_muted, "surface_active", self.surface_active],
+            ["text_on_accent", self.text_on_accent, "accent", self.accent],
+            ["text_on_accent", self.text_on_accent, "accent_hover", self.accent_hover],
+            ["accent_text", self.accent_text, "accent_soft", self.accent_soft],
+            ["accent_text", self.accent_text, "surface", self.surface],
+            ["danger_text", self.danger_text, "danger_soft", self.danger_soft],
+            ["danger_text", self.danger_text, "raised", self.raised],
+            ["white", "#ffffff", "danger", self.danger],
+            ["white", "#ffffff", "danger_hover", self.danger_hover],
+            ["success", self.success, "success_soft", self.success_soft],
+            ["warning", self.warning, "warning_soft", self.warning_soft],
+        ]
+        let bad: List[str] = []
+        for p in pairs {
+            let c = contrast(p[1], p[3])
+            if c < 4.5 {
+                bad.push("{p[0]} on {p[2]} {c}")
+            }
+        }
+        return bad
+    }
+
+    // Text colour that reads on `bg`: white or the theme's dark ink.
+    pub fn on(self, bg: str) -> str => if contrast(bg, "#ffffff") >= contrast(bg, "#16161a") { "#ffffff" } else { "#16161a" }
+}
+
+// `c` moved toward `toward` in steps of 0.1, starting at `from`, until it has a contrast of 4.5
+// on `bg` (or is `toward` itself).
+fn readable(c: str, toward: str, bg: str, from: float) -> str {
+    let mut t = from
+    while t < 1.0 && contrast(mix(c, toward, t), bg) < 4.5 {
+        t += 0.1
+    }
+    return mix(c, toward, if t > 1.0 { 1.0 } else { t })
+}
+
+fn hex_digit(c: str) -> int => "0123456789abcdef".find(c.to_lower()) or 0
+
+fn hex_byte(s: str, at: int) -> int => hex_digit(s[at..at + 1]) * 16 + hex_digit(s[at + 1..at + 2])
+
+// `#rrggbb` (or `#rrggbbaa`) as [r, g, b] in 0..255.
+pub fn rgb(c: str) -> List[int] {
+    if c.len() < 7 {
+        return [0, 0, 0]
+    }
+    return [hex_byte(c, 1), hex_byte(c, 3), hex_byte(c, 5)]
+}
+
+fn hex2(n: int) -> str {
+    let digits = "0123456789abcdef"
+    let v = if n < 0 { 0 } else if n > 255 { 255 } else { n }
+    return "{digits[v / 16..v / 16 + 1]}{digits[v % 16..v % 16 + 1]}"
+}
+
+// `a` moved `t` (0..1) of the way to `b`; both `#rrggbb`.
+pub fn mix(a: str, b: str, t: float) -> str {
+    let x = rgb(a)
+    let y = rgb(b)
+    let mut out = "#"
+    for i in 0..3 {
+        out = "{out}{hex2(int(float(x[i]) + (float(y[i]) - float(x[i])) * t + 0.5))}"
+    }
+    return out
+}
+
+// `c` with an alpha channel (0..1): `#rrggbbaa`.
+pub fn alpha(c: str, a: float) -> str {
+    let x = rgb(c)
+    return "#{hex2(x[0])}{hex2(x[1])}{hex2(x[2])}{hex2(int(a * 255.0 + 0.5))}"
+}
+
+// Relative luminance (WCAG, with an approximate gamma) of `#rrggbb`, 0 (black) to 1 (white).
+pub fn luminance(c: str) -> float {
+    let x = rgb(c)
+    let mut lin: List[float] = []
+    for v in x {
+        let s = float(v) / 255.0
+        // (No float `pow`: u^2.375 = u^2 * u^(1/4) * u^(1/8) is within a few thousandths of u^2.4.)
+        let u = (s + 0.055) / 1.055
+        let q = u.sqrt().sqrt()
+        lin.push(if s <= 0.03928 { s / 12.92 } else { u * u * q * q.sqrt() })
+    }
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+
+// WCAG contrast ratio of two `#rrggbb` colours, 1 to 21.
+pub fn contrast(a: str, b: str) -> float {
+    let la = luminance(a)
+    let lb = luminance(b)
+    let hi = if la > lb { la } else { lb }
+    let lo = if la > lb { lb } else { la }
+    return (hi + 0.05) / (lo + 0.05)
 }

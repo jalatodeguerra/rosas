@@ -31,10 +31,12 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 impl Headless {
     /// Loads the program at `path` and starts its `main` (it runs to its first wait).
     pub fn start(path: &Path) -> Result<Headless, String> {
-        let embed = Rc::new(RefCell::new(HeadlessEmbed::new(
-            (640.0, 480.0),
-            Env::new(true, 1.0),
-        )));
+        Headless::start_sized(path, (640.0, 480.0))
+    }
+
+    /// Like [`Headless::start`], with a window of `size` points (the gallery wants more room).
+    pub fn start_sized(path: &Path, size: (f32, f32)) -> Result<Headless, String> {
+        let embed = Rc::new(RefCell::new(HeadlessEmbed::new(size, Env::new(true, 1.0))));
         let (tx, rx) = mpsc::channel::<Incoming>();
         let event_tx = tx.clone();
         let counters = Arc::new(Counters::default());
@@ -367,6 +369,37 @@ impl Headless {
             }
         }
         self.settle()
+    }
+
+    // ---- M3: hover, virtual time ----
+
+    /// Moves the pointer over the middle of the node with this key (its `on_hover` fires).
+    pub fn hover(&mut self, key: &str) -> Result<(), String> {
+        let [x, y, w, h] = self
+            .rect(key)
+            .ok_or_else(|| format!("no laid-out node `{key}`"))?;
+        self.embed
+            .borrow_mut()
+            .pointer_move(x + w / 2.0, y + h / 2.0);
+        self.settle()
+    }
+
+    /// Moves the pointer to the window's corner, off every control.
+    pub fn unhover(&mut self) -> Result<(), String> {
+        self.embed.borrow_mut().pointer_move(0.5, 0.5);
+        self.settle()
+    }
+
+    /// Lets `seconds` of the program's virtual time pass (its `wait(..)`s come due) and runs it
+    /// until it has handled whatever that caused. No real sleeping.
+    pub fn elapse(&mut self, seconds: f64) -> Result<(), String> {
+        self.advance(seconds)?;
+        self.settle()
+    }
+
+    /// Whether the retained tree has a node with this key.
+    pub fn has(&self, key: &str) -> bool {
+        self.node_by_key(key).is_some()
     }
 
     /// The text on the (in-memory) clipboard.

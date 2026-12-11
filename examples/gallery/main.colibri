@@ -1,0 +1,194 @@
+// Every component of the kit in one window, with a light/dark switch.
+//
+//     cargo run -p rosas-run -- --size 1100x900 examples/gallery
+//
+// Esc closes the menu, the select and the dialog; Up/Down move in the select, the menu and the
+// list; Left/Right in the tab bar.
+import rosas as gui
+import rosas_kit as ui
+
+class Gallery {
+    dark: bool = false
+    notifications: bool = true
+    autosave: bool = false
+    beta: bool = true
+    name: str = ""
+    email: str = "ada@"
+    bio: str = ""
+    lang: int = 1
+    tab: int = 0
+    pick: int = 1
+    split: float = 160.0
+    dialog: bool = false
+    toasts: ui.Toasts = ui.Toasts.new()
+    last: str = "nothing yet"
+}
+
+fn section(cx: gui.Cx, title: str) -> gui.El {
+    return ui.card(cx).child(ui.subheading(cx, title))
+}
+
+impl gui.View for Gallery {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let t = cx.theme()
+        let langs = ["English", "Español", "Français", "Deutsch", "日本語"]
+        let people = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Margaret Hamilton"]
+        let header = gui.row().key("header").h(56.0).shrink(0.0).px(t.s5).gap(t.s3).align("center")
+            .fill(t.surface)
+            .children([
+                ui.avatar(cx, "Rosa Parks").sm(),
+                gui.text("Rosa's kit").size(t.t_lg).weight(600).color(t.text),
+                ui.badge(cx, "{t.name}").accent(),
+                gui.spacer(),
+                gui.text("Dark").size(t.t_md).color(t.text_muted),
+                ui.switch(cx, "", self.dark, cx.bool_handler(self, fn(g: Gallery, on: bool) {
+                    g.dark = on
+                    cx.set_theme(if on { gui.Theme.dark() } else { gui.Theme.light() })
+                })).key("theme"),
+            ])
+
+        let buttons = section(cx, "Button").children([
+            gui.row().gap(t.s2).align("center").children([
+                ui.button(cx, "Primary").primary().key("b-primary").on_press(cx.handler(self, fn(g: Gallery) {
+                    g.last = "primary"
+                })),
+                ui.button(cx, "Secondary").key("b-secondary"),
+                ui.button(cx, "Ghost").ghost().key("b-ghost"),
+                ui.button(cx, "Delete").danger().key("b-danger"),
+            ]),
+            gui.row().gap(t.s2).align("center").children([
+                ui.button(cx, "Small").sm().primary().key("b-sm"),
+                ui.button(cx, "Medium").primary().key("b-md"),
+                ui.button(cx, "Large").lg().primary().key("b-lg"),
+                ui.button(cx, "Disabled").primary().disabled().key("b-dis"),
+            ]),
+            ui.muted(cx, "last pressed: {self.last}"),
+        ])
+
+        let badges = section(cx, "Badge, chip and avatar").children([
+            gui.row().gap(t.s2).align("center").wrap().children([
+                ui.badge(cx, "Neutral"),
+                ui.badge(cx, "Accent").accent(),
+                ui.badge(cx, "Success").success(),
+                ui.badge(cx, "Warning").warning(),
+                ui.badge(cx, "Danger").danger(),
+                ui.chip(cx, "bug", "#d93036"),
+                ui.chip(cx, "design", "#a21caf"),
+                ui.chip(cx, "backend", "#0e7490"),
+            ]),
+            gui.row().gap(t.s2).align("center").children([
+                ui.avatar(cx, "Ada Lovelace").sm(),
+                ui.avatar(cx, "Grace Hopper"),
+                ui.avatar(cx, "Alan Turing").lg(),
+                ui.avatar(cx, "Margaret Hamilton"),
+            ]),
+        ])
+
+        let toggles = section(cx, "Checkbox and switch").children([
+            ui.checkbox(cx, "Email me about new comments", self.notifications, cx.bool_handler(self, fn(g: Gallery, v: bool) {
+                g.notifications = v
+            })).key("cb-1"),
+            ui.checkbox(cx, "Archive finished cards", self.beta, cx.bool_handler(self, fn(g: Gallery, v: bool) {
+                g.beta = v
+            })).key("cb-2"),
+            ui.checkbox(cx, "Not available", false, cx.bool_handler(self, fn(g: Gallery, v: bool) {})).key("cb-3").disabled(),
+            ui.switch(cx, "Autosave", self.autosave, cx.bool_handler(self, fn(g: Gallery, v: bool) {
+                g.autosave = v
+            })).key("sw-1"),
+            ui.switch(cx, "Locked", true, cx.bool_handler(self, fn(g: Gallery, v: bool) {})).key("sw-2").disabled(),
+        ])
+
+        let fields = section(cx, "Text field and text area").children([
+            ui.text_field(cx, "Name", self.name, cx.input_handler(self, fn(g: Gallery, v: str) {
+                g.name = v
+            })).key("tf-name").hint("Ada Lovelace"),
+            ui.text_field(cx, "Email", self.email, cx.input_handler(self, fn(g: Gallery, v: str) {
+                g.email = v
+            })).key("tf-email").error(if self.email.contains("@") && self.email.contains(".") { "" } else { "Enter a full address, like ada@example.org" }),
+            ui.text_area(cx, "Bio", self.bio, cx.input_handler(self, fn(g: Gallery, v: str) {
+                g.bio = v
+            })).key("ta-bio").hint("A few words about you").help("Shown on your profile."),
+        ])
+
+        let choose = section(cx, "Select, menu and tooltip").children([
+            ui.select(cx, langs, self.lang, cx.int_handler(self, fn(g: Gallery, i: int) {
+                g.lang = i
+            })).key("sel-lang").w(220.0),
+            gui.row().gap(t.s2).align("center").children([
+                ui.menu(cx, "Actions", [
+                    ui.menu_item("Rename", fn() {}),
+                    ui.menu_item("Duplicate", fn() {}),
+                    ui.menu_disabled("Move (soon)"),
+                    ui.menu_separator(),
+                    ui.menu_danger("Delete", fn() {}),
+                ]).key("menu-actions"),
+                ui.tooltip(cx, ui.button(cx, "Hover me").ghost().key("tip-btn"), "Tooltips wait half a second"),
+            ]),
+        ])
+
+        let tabbed = section(cx, "Tabs and list").children([
+            ui.tabs(cx, ["Overview", "Activity", "Settings"], self.tab, cx.int_handler(self, fn(g: Gallery, i: int) {
+                g.tab = i
+            })).key("tabs"),
+            ui.muted(cx, "Showing the {["overview", "activity", "settings"][self.tab]} tab"),
+            ui.list(cx, people, self.pick, cx.int_handler(self, fn(g: Gallery, i: int) {
+                g.pick = i
+            })).key("people").h(132.0),
+        ])
+
+        let panes = section(cx, "Split pane").children([
+            ui.split(cx,
+                gui.col().pad(t.s3).gap(t.s1).children([ui.text(cx, "Sidebar"), ui.muted(cx, "{int(self.split)} pt")]),
+                gui.col().pad(t.s3).children([ui.text(cx, "Drag the divider")]),
+                self.split,
+                cx.float_handler(self, fn(g: Gallery, w: float) {
+                    g.split = w
+                })).key("split").h(88.0).fill(t.bg).radius(t.r_md).border(1.0, t.border),
+        ])
+
+        let overlays = section(cx, "Dialog and toast").children([
+            gui.row().gap(t.s2).children([
+                ui.button(cx, "Open dialog").key("open-dialog").on_press(cx.handler(self, fn(g: Gallery) {
+                    g.dialog = true
+                })),
+                ui.button(cx, "Show toast").key("show-toast").on_press(cx.handler(self, fn(g: Gallery) {
+                    g.toasts.show(cx, "Changes saved", "success", 3.0)
+                })),
+                ui.button(cx, "Show error").ghost().key("show-error").on_press(cx.handler(self, fn(g: Gallery) {
+                    g.toasts.show(cx, "Could not reach the server", "danger", 4.0)
+                })),
+            ]),
+        ])
+
+        ui.dialog(cx, "dlg", self.dialog, "Delete this board?",
+            ui.muted(cx, "The board and its 12 cards are removed for everyone. This cannot be undone."),
+            gui.row().gap(t.s2).children([
+                ui.button(cx, "Cancel").key("dlg-cancel").on_press(cx.handler(self, fn(g: Gallery) {
+                    g.dialog = false
+                })),
+                ui.button(cx, "Delete").danger().key("dlg-delete").on_press(cx.handler(self, fn(g: Gallery) {
+                    g.dialog = false
+                    g.toasts.show(cx, "Board deleted", "info", 3.0)
+                })),
+            ]),
+            cx.handler(self, fn(g: Gallery) {
+                g.dialog = false
+            }).run)
+        self.toasts.layer(cx)
+
+        let left = gui.col().key("left").gap(t.s4).w(500.0).shrink(0.0).children([buttons, badges, toggles, fields])
+        let right = gui.col().key("right").gap(t.s4).w(500.0).shrink(0.0).children([choose, tabbed, panes, overlays])
+        return gui.col().children([
+            header,
+            ui.divider(cx),
+            gui.scroll().key("body").grow(1.0).child(
+                gui.row().gap(t.s4).pad(t.s5).align("start").justify("center").children([left, right])
+            ),
+        ])
+    }
+}
+
+fn main() {
+    let km = ui.keymap([])
+    gui.App.new().window("Rosa's kit", Gallery {}).theme(gui.Theme.light()).keymap(km).run()
+}

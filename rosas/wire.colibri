@@ -595,6 +595,7 @@ struct CmdSetClipboard {
 struct Binding {
     keys: str
     action: str
+    @skip_none when: str? = none
 }
 
 struct CmdSetKeymap {
@@ -616,13 +617,14 @@ pub fn cmd_set_clipboard(text: str) -> str => enc(CmdSetClipboard { cmd: "set_cl
 
 pub fn cmd_get_clipboard() -> str => enc(CmdBare { cmd: "get_clipboard" })
 
-// `pairs` is `[keys, action, keys, action, ...]`.
+// `pairs` is `[keys, action, when, keys, action, when, ...]` (`when` is "" for none).
 pub fn cmd_set_keymap(pairs: List[str]) -> str {
     let bs: List[Binding] = []
     let mut i = 0
-    while i + 1 < pairs.len() {
-        bs.push(Binding { keys: pairs[i], action: pairs[i + 1] })
-        i += 2
+    while i + 2 < pairs.len() {
+        let w: str? = if pairs[i + 2] == "" { none } else { some(pairs[i + 2]) }
+        bs.push(Binding { keys: pairs[i], action: pairs[i + 1], when: w })
+        i += 3
     }
     return enc(CmdSetKeymap { cmd: "set_keymap", bindings: bs })
 }
