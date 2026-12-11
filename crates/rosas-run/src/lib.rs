@@ -27,8 +27,45 @@ use colibri_runtime as colibri;
 /// pages are only committed when touched).
 pub const VM_STACK_SIZE: usize = 256 * 1024 * 1024;
 
-fn new_vm(backend: native::Backend, big_stack: bool) -> Result<colibri::Vm, colibri::Error> {
-    let mut builder = colibri::Vm::builder();
+/// What the program sees of the world beyond `rosas_native`: its arguments (`os.args()`), a fixed
+/// environment, and a frozen wall clock, all optional. Tests use them to be hermetic (a temporary
+/// data folder, a known "now"); the command line fills `args` from what follows the program path.
+#[derive(Clone, Debug, Default)]
+pub struct HostOptions {
+    /// What `os.args()` returns.
+    pub args: Vec<String>,
+    /// When set, exactly these variables are the program's environment (instead of the process's).
+    pub env: Option<Vec<(String, String)>>,
+    /// When set, the wall clock (`datetime.now()`, `time.unix()`) is frozen at this Unix time.
+    pub unix_time: Option<f64>,
+}
+
+impl HostOptions {
+    fn std_config(&self) -> colibri_std::StdConfig {
+        let mut config = colibri_std::StdConfig {
+            args: self.args.clone(),
+            ..colibri_std::StdConfig::default()
+        };
+        if let Some(vars) = &self.env {
+            config.env = colibri_std::EnvSource::Fixed(vars.iter().cloned().collect());
+        }
+        if let Some(t) = self.unix_time {
+            config.clock = Box::new(colibri_std::ManualClock::new(t));
+        }
+        config
+    }
+}
+
+fn new_vm(
+    backend: native::Backend,
+    big_stack: bool,
+    options: &HostOptions,
+) -> Result<colibri::Vm, colibri::Error> {
+    // Programs may read and write files (the board app keeps its data in a folder), read the
+    // environment and the clock. No network, no FFI.
+    let mut builder = colibri::Vm::builder()
+        .allow(colibri::Cap::Fs)
+        .allow(colibri::Cap::Os);
     if big_stack {
         // Only on a thread that really has that stack (`VM_STACK_SIZE`).
         builder = builder
@@ -36,7 +73,7 @@ fn new_vm(backend: native::Backend, big_stack: bool) -> Result<colibri::Vm, coli
             .native_stack_budget(VM_STACK_SIZE - 16 * 1024 * 1024);
     }
     let mut vm = builder.build();
-    colibri_std::install(&mut vm)?;
+    colibri_std::install_with(&mut vm, options.std_config())?;
     native::register(&mut vm, backend)?;
     Ok(vm)
 }
@@ -51,8 +88,12 @@ fn entry_of(path: &Path) -> colibri::Entry<'_> {
 
 /// A `Vm` with the standard library and the `rosas_native` module (backed by `backend`), and the
 /// program at `path` (a `.colibri` file or a package folder) loaded and run up to `main`.
-pub fn load_vm(path: &Path, backend: native::Backend) -> Result<colibri::Vm, colibri::Error> {
-    let mut vm = new_vm(backend, true)?;
+pub fn load_vm(
+    path: &Path,
+    backend: native::Backend,
+    options: &HostOptions,
+) -> Result<colibri::Vm, colibri::Error> {
+    let mut vm = new_vm(backend, true, options)?;
     vm.load_path(path)?;
     Ok(vm)
 }
@@ -62,9 +103,10 @@ pub fn load_vm(path: &Path, backend: native::Backend) -> Result<colibri::Vm, col
 pub fn load_vm_deferred(
     path: &Path,
     backend: native::Backend,
+    options: &HostOptions,
 ) -> Result<colibri::Vm, colibri::Error> {
     // The headless driver runs on the caller's thread (a test thread), so the default budget.
-    let mut vm = new_vm(backend, false)?;
+    let mut vm = new_vm(backend, false, options)?;
     vm.load_from_deferred(&colibri::DiskFs, entry_of(path))?;
     Ok(vm)
 }
