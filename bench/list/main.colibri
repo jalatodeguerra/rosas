@@ -1,0 +1,117 @@
+// Times a list of 10,000 items: all of them as elements, against `gui.VirtualList` (only the rows
+// near the viewport), and the re-render when the virtual list's window moves.
+//
+//     rosas-run --headless bench/list
+import rosas as gui
+import rosas_native
+import time
+
+const COUNT = 10000
+const WARMUP = 3
+const RUNS = 20
+
+fn row(i: int) -> gui.El {
+    return gui.row().gap(8).align("center").children([
+        gui.text("item {i}").weight(600),
+        gui.text("a second cell").color("#9a9aa6"),
+        gui.button("Open").key("open-{i}").on_press(gui.Handler { run: fn() {} }),
+    ])
+}
+
+fn naive() -> gui.El {
+    let body = gui.col().gap(2)
+    for i in 0..COUNT {
+        body.child(row(i))
+    }
+    return gui.scroll().h(300.0).child(body)
+}
+
+fn ms(seconds: float) -> str => "{seconds * 1000.0:.2} ms"
+
+fn send(line: str) -> bool {
+    rosas_native.send(line) or |e| {
+        print("send failed: {e}")
+        return false
+    }
+    return true
+}
+
+fn main() {
+    let cx = gui.Cx.new()
+
+    // All 10,000 rows as elements: one full render.
+    let mut t_build = 0.0
+    let mut t_encode = 0.0
+    let mut t_send = 0.0
+    let mut nodes = 0
+    let mut bytes = 0
+    for run in 0..(WARMUP + 3) {
+        let surface = gui.Surface.new()
+        let t0 = time.now()
+        let tree = naive()
+        let t1 = time.now()
+        let line = surface.update(tree).expect("a line")
+        let t2 = time.now()
+        if !send(line) {
+            return
+        }
+        let t3 = time.now()
+        if run >= WARMUP {
+            t_build += t1 - t0
+            t_encode += t2 - t1
+            t_send += t3 - t2
+        }
+        nodes = gui.node_count(naive())
+        bytes = line.len()
+    }
+    print("all {COUNT} rows as elements: {nodes} nodes, {bytes} json bytes")
+    print("  build El tree:      {ms(t_build / 3.0)}")
+    print("  encode to JSON:     {ms(t_encode / 3.0)}")
+    print("  Rune replace_tree:  {ms(t_send / 3.0)}")
+
+    // Empty Rune's store of the 50,000 nodes first, so that freeing them is not timed below.
+    if !send(gui.Surface.new().update(gui.text("-")).expect("a line")) {
+        return
+    }
+
+    // The virtual list: the first render, then 40 rows down (the window moves).
+    let list = gui.VirtualList.new("rows", 28.0).viewport(300.0)
+    let surface = gui.Surface.new()
+    let t0 = time.now()
+    let tree = list.view(cx, COUNT, row).h(300.0)
+    let t1 = time.now()
+    let line = surface.update(tree).expect("a line")
+    let t2 = time.now()
+    if !send(line) {
+        return
+    }
+    let t3 = time.now()
+    print("")
+    print("virtual list, first render: {gui.node_count(list.view(cx, COUNT, row))} nodes, {line.len()} json bytes")
+    print("  build + encode + Rune: {ms(t3 - t0)}   (build {ms(t1 - t0)}, encode {ms(t2 - t1)}, Rune {ms(t3 - t2)})")
+
+    for step in [40, 3] {
+        move_window(list, surface, step)
+    }
+}
+
+fn move_window(list: gui.VirtualList, surface: gui.Surface, step: int) {
+    let cx = gui.Cx.new()
+    let mut t_total = 0.0
+    let mut sent_bytes = 0
+    for run in 1..(WARMUP + RUNS + 1) {
+        list.set_offset(float(run * step) * 28.0 + 100000.0)
+        let a = time.now()
+        let tree = list.view(cx, COUNT, row).h(300.0)
+        let patch = surface.update(tree).expect("a patch")
+        if !send(patch) {
+            return
+        }
+        let b = time.now()
+        if run > WARMUP {
+            t_total += b - a
+        }
+        sent_bytes = patch.len()
+    }
+    print("virtual list, window moves {step} rows: {ms(t_total / float(RUNS))} per re-render, {sent_bytes} json bytes")
+}

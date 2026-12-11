@@ -1,0 +1,47 @@
+// Commands to the window: focus (also of an element created in the same handler), blur, and
+// the clipboard.
+import rosas as gui
+
+class Cmds {
+    shown: bool = false
+    text: str = ""
+    clip: str = "?"
+}
+
+impl gui.View for Cmds {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let root = gui.col().gap(8).children([
+            gui.text("clip={self.clip} text={self.text}").key("status"),
+            gui.input().key("a").value(self.text).on_input(cx.input_handler(self, fn(c: Cmds, t: str) {
+                c.text = t
+            })),
+            gui.button("focus a").key("focus-a").on_press(cx.handler(self, fn(c: Cmds) {
+                cx.focus("a")
+            })),
+            gui.button("blur").key("blur").on_press(cx.handler(self, fn(c: Cmds) {
+                cx.blur()
+            })),
+            gui.button("reveal").key("reveal").on_press(cx.handler(self, fn(c: Cmds) {
+                c.shown = true
+                cx.focus("b")
+            })),
+            gui.button("copy").key("copy").on_press(cx.handler(self, fn(c: Cmds) {
+                cx.copy("from colibri")
+            })),
+            gui.button("paste").key("paste").on_press(cx.handler(self, fn(c: Cmds) {
+                cx.read_clipboard(fn(t: str?) {
+                    c.clip = t or "(none)"
+                    cx.notify()
+                })
+            })),
+        ])
+        if self.shown {
+            root.child(gui.input().key("b"))
+        }
+        return root
+    }
+}
+
+fn main() {
+    gui.App.new().window("Cmds", Cmds {}).run()
+}

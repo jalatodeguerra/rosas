@@ -1,0 +1,30 @@
+[package]
+name = "rosas-embed"
+description = "Rosa's vendored copy of rune-embed (MIT) with key actions, drag, scroll and clipboard events added. See VENDORED.md."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[features]
+default = ["json"]
+json = ["dep:serde", "dep:serde_json"]
+wasm = []
+
+[dependencies]
+rune = { workspace = true }
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+rune = { workspace = true, default-features = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+large_enum_variant = "allow" # as in upstream's workspace lints

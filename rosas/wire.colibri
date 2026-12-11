@@ -64,6 +64,22 @@ pub struct Props {
     @skip_none label: str? = none
     @skip_none role: str? = none
     @skip_none test_id: str? = none
+    @skip_none value: str? = none
+    @skip_none ack_seq: int? = none
+    @skip_none placeholder: str? = none
+    @skip_none single_line: bool? = none
+    @skip_none newline_on_return: bool? = none
+    @skip_none secure: bool? = none
+    @skip_none read_only: bool? = none
+    @skip_none max_len: int? = none
+    @skip_none on_input: bool? = none
+    @skip_none on_submit: bool? = none
+    @skip_none on_focus: bool? = none
+    @skip_none focusable: bool? = none
+    @skip_none on_drag: bool? = none
+    @skip_none on_scroll: bool? = none
+    @skip_none want_rect: bool? = none
+    @skip_none actions: List[str]? = none
 }
 
 // One property a builder set, in the order it was set. An element holds a list of these
@@ -123,6 +139,22 @@ pub enum Prop {
     Label(str)
     Role(str)
     TestId(str)
+    Value(str)
+    Ack(int)
+    Placeholder(str)
+    SingleLine
+    NewlineOnReturn
+    Secure
+    ReadOnly
+    MaxLen(int)
+    OnInput
+    OnSubmit
+    OnFocus
+    Focusable(bool)
+    OnDrag
+    OnScroll
+    WantRect
+    Action(str)
 }
 
 pub fn to_props(st: List[Prop]) -> Props {
@@ -291,9 +323,98 @@ pub fn to_props(st: List[Prop]) -> Props {
             TestId(v) => {
                 p.test_id = some(v)
             }
+            Value(v) => {
+                p.value = some(v)
+            }
+            Ack(v) => {
+                p.ack_seq = some(v)
+            }
+            Placeholder(v) => {
+                p.placeholder = some(v)
+            }
+            SingleLine => {
+                p.single_line = some(true)
+            }
+            NewlineOnReturn => {
+                p.newline_on_return = some(true)
+            }
+            Secure => {
+                p.secure = some(true)
+            }
+            ReadOnly => {
+                p.read_only = some(true)
+            }
+            MaxLen(v) => {
+                p.max_len = some(v)
+            }
+            OnInput => {
+                p.on_input = some(true)
+            }
+            OnSubmit => {
+                p.on_submit = some(true)
+            }
+            OnFocus => {
+                p.on_focus = some(true)
+            }
+            Focusable(v) => {
+                p.focusable = some(v)
+            }
+            OnDrag => {
+                p.on_drag = some(true)
+            }
+            OnScroll => {
+                p.on_scroll = some(true)
+            }
+            WantRect => {
+                p.want_rect = some(true)
+            }
+            Action(v) => {
+                if let some(l) = p.actions {
+                    l.push(v)
+                } else {
+                    p.actions = some([v])
+                }
+            }
         }
     }
     return p
+}
+
+// Both are the value of a controlled input, or both its acknowledged `seq`.
+pub fn both_value(a: Prop, b: Prop) -> bool {
+    return match a {
+        Value(_) => match b {
+            Value(_) => true
+            _ => false
+        }
+        Ack(_) => match b {
+            Ack(_) => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+// The value of a controlled input (the last `Value` entry wins).
+pub fn value_of(st: List[Prop]) -> str {
+    let mut t = ""
+    for s in st {
+        if let Value(v) = s {
+            t = v
+        }
+    }
+    return t
+}
+
+// The acknowledged `seq` of a controlled input.
+pub fn ack_of(st: List[Prop]) -> int? {
+    let mut t: int? = none
+    for s in st {
+        if let Ack(v) = s {
+            t = some(v)
+        }
+    }
+    return t
 }
 
 pub fn both_text(a: Prop, b: Prop) -> bool {
@@ -384,6 +505,13 @@ struct OpRemove {
     recursive: bool
 }
 
+struct OpSetValue {
+    op: str
+    id: int
+    value: str
+    @skip_none ack_seq: int? = none
+}
+
 fn enc[T](v: T) -> str => json.encode(v).expect("an op encodes")
 
 pub fn op_create(n: Node) -> str {
@@ -400,6 +528,10 @@ pub fn op_set_text(id: int, text: str) -> str {
 
 pub fn op_set_key(id: int, key: str?) -> str {
     return enc(OpSetKey { op: "set_key", id: id, key: key })
+}
+
+pub fn op_set_value(id: int, value: str, ack: int?) -> str {
+    return enc(OpSetValue { op: "set_value", id: id, value: value, ack_seq: ack })
 }
 
 pub fn op_insert_child(parent: int, child: int, index: int) -> str {
@@ -430,6 +562,71 @@ pub fn patch_line(ops: List[str]) -> str {
     return b.to_str()
 }
 
+// ---- other commands (one line each) ----
+
+struct CmdFocus {
+    cmd: str
+    id: int
+    ring: bool
+}
+
+struct CmdBare {
+    cmd: str
+}
+
+struct CmdScrollTo {
+    cmd: str
+    id: int
+    x: float
+    y: float
+    instant: bool
+}
+
+struct CmdScrollIntoView {
+    cmd: str
+    id: int
+}
+
+struct CmdSetClipboard {
+    cmd: str
+    text: str
+}
+
+struct Binding {
+    keys: str
+    action: str
+}
+
+struct CmdSetKeymap {
+    cmd: str
+    bindings: List[Binding]
+}
+
+pub fn cmd_focus(id: int) -> str => enc(CmdFocus { cmd: "focus", id: id, ring: true })
+
+pub fn cmd_blur() -> str => enc(CmdBare { cmd: "blur" })
+
+pub fn cmd_scroll_to(id: int, x: float, y: float, instant: bool) -> str {
+    return enc(CmdScrollTo { cmd: "scroll_to", id: id, x: x, y: y, instant: instant })
+}
+
+pub fn cmd_scroll_into_view(id: int) -> str => enc(CmdScrollIntoView { cmd: "scroll_into_view", id: id })
+
+pub fn cmd_set_clipboard(text: str) -> str => enc(CmdSetClipboard { cmd: "set_clipboard", text: text })
+
+pub fn cmd_get_clipboard() -> str => enc(CmdBare { cmd: "get_clipboard" })
+
+// `pairs` is `[keys, action, keys, action, ...]`.
+pub fn cmd_set_keymap(pairs: List[str]) -> str {
+    let bs: List[Binding] = []
+    let mut i = 0
+    while i + 1 < pairs.len() {
+        bs.push(Binding { keys: pairs[i], action: pairs[i + 1] })
+        i += 2
+    }
+    return enc(CmdSetKeymap { cmd: "set_keymap", bindings: bs })
+}
+
 // ---- events: what `rosas_native.next_event` returns ----
 
 // Only the fields the library reads; the others in Rune's `EmbedEvent` are ignored by the
@@ -440,6 +637,26 @@ pub struct Event {
     @skip_none pub key: str? = none
     @skip_none pub hovered: bool? = none
     @skip_none pub message: str? = none
+    @skip_none pub value: str? = none
+    @skip_none pub seq: int? = none
+    @skip_none pub focused: bool? = none
+    @skip_none pub action: str? = none
+    @skip_none pub phase: str? = none
+    @skip_none pub text: str? = none
+    @skip_none pub x: float? = none
+    @skip_none pub y: float? = none
+    @skip_none pub start_x: float? = none
+    @skip_none pub start_y: float? = none
+    @skip_none pub wx: float? = none
+    @skip_none pub wy: float? = none
+    @skip_none pub dx: float? = none
+    @skip_none pub dy: float? = none
+    @skip_none pub max_x: float? = none
+    @skip_none pub max_y: float? = none
+    @skip_none pub viewport_w: float? = none
+    @skip_none pub viewport_h: float? = none
+    @skip_none pub cancelled: bool? = none
+    @skip_none pub rect: List[float]? = none
 }
 
 pub fn parse_event(line: str) -> Event? {

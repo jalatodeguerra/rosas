@@ -7,20 +7,22 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use colibri_runtime::Vm;
-use rune::Env;
-use rune_embed::{HeadlessEmbed, HostCommand, NodeId, NodeKind};
+use rosas_embed::{HeadlessEmbed, HostCommand, NodeId, NodeKind};
+use rune::{Env, Key, KeyEvent, Mods};
 
-use crate::native::{Backend, Incoming, Sent, Sink};
+use crate::native::{Backend, Counters, Incoming, Sent, Sink};
 
 pub struct Headless {
     vm: Vm,
     embed: Rc<RefCell<HeadlessEmbed>>,
     sent: Rc<std::cell::Cell<usize>>,
     log: Rc<RefCell<Vec<Sent>>>,
+    counters: Arc<Counters>,
     done: bool,
 }
 
@@ -35,10 +37,18 @@ impl Headless {
         )));
         let (tx, rx) = mpsc::channel::<Incoming>();
         let event_tx = tx.clone();
+        let counters = Arc::new(Counters::default());
+        let event_counters = Arc::clone(&counters);
         embed.borrow().set_on_event(move |event| {
+            event_counters.incoming.fetch_add(1, Ordering::SeqCst);
             let _ = event_tx.send(Incoming::Rune(event));
         });
-        let backend = Backend::new(Sink::Headless(Rc::clone(&embed)), rx, tx);
+        let backend = Backend::new(
+            Sink::Headless(Rc::clone(&embed)),
+            rx,
+            tx,
+            Arc::clone(&counters),
+        );
         let sent = Rc::clone(&backend.sent);
         let log = Rc::clone(&backend.log);
         let mut vm = crate::load_vm_deferred(path, backend).map_err(|e| e.to_string())?;
@@ -48,6 +58,7 @@ impl Headless {
             embed,
             sent,
             log,
+            counters,
             done: false,
         })
     }
@@ -196,6 +207,182 @@ impl Headless {
         out
     }
 
+    // ---- M2: input, focus, keys, drag, scroll ----
+
+    /// Steps the program until it has handled every event Rune has emitted so far and is waiting
+    /// for the next one, running Rune's layout in between (so events that layout causes, like
+    /// scroll offsets and focus changes, are handled too). Deterministic: it ends when nothing is
+    /// pending, not after a delay.
+    pub fn settle(&mut self) -> Result<(), String> {
+        loop {
+            let before = (self.sent(), self.counters.incoming.load(Ordering::SeqCst));
+            // A 60 Hz frame: Rune hands a paste to the focused field a frame after the key.
+            self.embed.borrow_mut().frame(1.0 / 60.0);
+            self.until("the program to handle its events", |h| {
+                h.counters.caught_up()
+            })?;
+            let after = (self.sent(), self.counters.incoming.load(Ordering::SeqCst));
+            if before == after {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The caller key of the focused node, if it has one.
+    pub fn focused(&self) -> Option<String> {
+        let embed = self.embed.borrow();
+        let key = embed.runtime().presented_focus_key()?;
+        let id: u32 = key.strip_prefix("embed:")?.parse().ok()?;
+        embed.store().node_key(NodeId(id)).map(str::to_string)
+    }
+
+    /// Gives keyboard focus to the node with this key, as Rune's `Focus` command does.
+    pub fn focus(&mut self, key: &str) -> Result<(), String> {
+        let id = self.node_or_err(key)?;
+        self.embed
+            .borrow_mut()
+            .focus(id, true)
+            .map_err(|e| e.to_string())?;
+        self.settle()
+    }
+
+    /// Sends one key (`"n"`, `"ctrl-s"`, `"shift-tab"`, `"enter"`, `"escape"`, `"down"`) to the
+    /// window and lets the program handle what comes of it.
+    pub fn key(&mut self, chord: &str) -> Result<(), String> {
+        let ev = parse_key(chord)?;
+        self.embed.borrow_mut().key(ev);
+        // A paste reaches the field a few frames after its key; 0.1 s of virtual time covers it.
+        self.animate(0.1)
+    }
+
+    /// Types `text` into whatever has focus, one character at a time, letting the program
+    /// answer after each one (the way a slow typist sees it).
+    pub fn type_text(&mut self, text: &str) -> Result<(), String> {
+        for c in text.chars() {
+            let ev = KeyEvent {
+                key: Key::Text(c.to_string()),
+                mods: Mods::default(),
+            };
+            self.embed.borrow_mut().key(ev);
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// Types `text` without letting the program run in between: its events pile up and it
+    /// answers all of them afterwards, so its echoes of the early characters reach Rune after
+    /// the later ones were typed (the stale-echo case of the seq/ack protocol).
+    pub fn type_burst(&mut self, text: &str) -> Result<(), String> {
+        for c in text.chars() {
+            let ev = KeyEvent {
+                key: Key::Text(c.to_string()),
+                mods: Mods::default(),
+            };
+            self.embed.borrow_mut().key(ev);
+        }
+        self.settle()
+    }
+
+    /// The text Rune holds in the input with this key (the live edit buffer).
+    pub fn input_value(&self, key: &str) -> Option<String> {
+        let id = self.node_by_key(key)?;
+        self.embed
+            .borrow()
+            .store()
+            .input_value(id)
+            .map(str::to_string)
+    }
+
+    /// Rune's edit counter of the input with this key.
+    pub fn input_seq(&self, key: &str) -> Option<u64> {
+        let id = self.node_by_key(key)?;
+        self.embed.borrow().store().input_seq(id)
+    }
+
+    /// `[x, y, w, h]` of the node with this key, as last laid out.
+    pub fn rect(&mut self, key: &str) -> Option<[f32; 4]> {
+        let id = self.node_by_key(key)?;
+        let mut embed = self.embed.borrow_mut();
+        embed.frame(0.0);
+        embed.node_rect(id)
+    }
+
+    /// Clicks the middle of the node with this key with the pointer (focus, caret placement),
+    /// without waiting for the program to send anything.
+    pub fn click_at(&mut self, key: &str) -> Result<(), String> {
+        let [x, y, w, h] = self
+            .rect(key)
+            .ok_or_else(|| format!("no laid-out node `{key}`"))?;
+        {
+            let mut embed = self.embed.borrow_mut();
+            embed.pointer_move(x + w / 2.0, y + h / 2.0);
+            embed.pointer_down(x + w / 2.0, y + h / 2.0);
+            embed.pointer_up(x + w / 2.0, y + h / 2.0);
+        }
+        self.settle()
+    }
+
+    /// Presses the pointer at window point `(x, y)`.
+    pub fn pointer_down(&mut self, x: f32, y: f32) -> Result<(), String> {
+        self.embed.borrow_mut().pointer_move(x, y);
+        self.embed.borrow_mut().pointer_down(x, y);
+        self.settle()
+    }
+
+    /// Moves the pointer to window point `(x, y)` (a drag, if the button is down).
+    pub fn pointer_move(&mut self, x: f32, y: f32) -> Result<(), String> {
+        self.embed.borrow_mut().pointer_move(x, y);
+        self.settle()
+    }
+
+    /// Releases the pointer at window point `(x, y)`.
+    pub fn pointer_up(&mut self, x: f32, y: f32) -> Result<(), String> {
+        self.embed.borrow_mut().pointer_up(x, y);
+        self.settle()
+    }
+
+    /// Turns the mouse wheel by `dy` points over `(x, y)`.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) -> Result<(), String> {
+        self.embed.borrow_mut().runtime_mut().wheel(x, y, dy);
+        self.embed.borrow_mut().frame(0.5);
+        self.settle()
+    }
+
+    /// The scroll offset `(x, y)` of the scrolling node with this key.
+    pub fn scroll_offset(&mut self, key: &str) -> Option<(f64, f64)> {
+        let id = self.node_by_key(key)?;
+        let mut embed = self.embed.borrow_mut();
+        embed.frame(0.0);
+        embed.runtime().scroll_offset_f64(&id.element_key())
+    }
+
+    /// Lets Rune's animations (eased scrolls) run for `seconds` of virtual time.
+    pub fn animate(&mut self, seconds: f64) -> Result<(), String> {
+        {
+            let mut embed = self.embed.borrow_mut();
+            let mut t = 0.0;
+            while t < seconds {
+                embed.frame(1.0 / 60.0);
+                t += 1.0 / 60.0;
+            }
+        }
+        self.settle()
+    }
+
+    /// The text on the (in-memory) clipboard.
+    pub fn clipboard_text(&self) -> Option<String> {
+        self.embed
+            .borrow()
+            .clipboard()
+            .text()
+            .map(|t| t.to_string())
+    }
+
+    fn node_or_err(&self, key: &str) -> Result<NodeId, String> {
+        self.node_by_key(key)
+            .ok_or_else(|| format!("no node with key `{key}`"))
+    }
+
     /// Closes the "window" and lets the program end.
     pub fn close(&mut self) -> Result<(), String> {
         self.embed
@@ -204,4 +391,53 @@ impl Headless {
             .map_err(|e| e.to_string())?;
         self.until("the program to end", |h| h.done)
     }
+}
+
+/// A key chord as text: modifiers (`ctrl`, `shift`, `alt`, `cmd`) and a key, joined with `-`.
+fn parse_key(chord: &str) -> Result<KeyEvent, String> {
+    let mut mods = Mods::default();
+    let mut parts: Vec<&str> = chord.split('-').collect();
+    // "ctrl--" is ctrl and the minus key.
+    if chord.ends_with("--") {
+        parts.pop();
+        parts.pop();
+        parts.push("-");
+    }
+    let name = parts.pop().ok_or("empty key")?;
+    for m in parts {
+        match m {
+            "ctrl" => mods.ctrl = true,
+            "shift" => mods.shift = true,
+            "alt" => mods.alt = true,
+            "cmd" => mods.cmd = true,
+            other => return Err(format!("unknown modifier `{other}` in `{chord}`")),
+        }
+    }
+    let command = mods.ctrl || mods.cmd || mods.alt;
+    let key = match name {
+        "enter" => Key::Enter,
+        "escape" | "esc" => Key::Escape,
+        "tab" => Key::Tab,
+        "backspace" => Key::Backspace,
+        "delete" => Key::Delete,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "space" => Key::Text(" ".into()),
+        c if c.chars().count() == 1 => {
+            let ch = c.chars().next().unwrap_or(' ');
+            if command {
+                Key::Command(ch.to_ascii_lowercase())
+            } else {
+                Key::Text(c.to_string())
+            }
+        }
+        other => return Err(format!("unknown key `{other}` in `{chord}`")),
+    };
+    Ok(KeyEvent { key, mods })
 }

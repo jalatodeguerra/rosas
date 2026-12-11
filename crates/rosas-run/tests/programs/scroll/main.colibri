@@ -1,0 +1,41 @@
+// Scroll commands: `cx.scroll_to`, `cx.scroll_into_view`, and the offset the view hears back.
+import rosas as gui
+
+class Page {
+    y: float = 0.0
+    max: float = 0.0
+    view_h: float = 0.0
+}
+
+impl gui.View for Page {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let rows = gui.col().key("list").h(200.0).scroll("vertical")
+            .on_scroll(cx.scroll_handler(self, fn(p: Page, s: gui.Scroll) {
+                p.y = s.y
+                p.max = s.max_y
+                p.view_h = s.viewport_h
+            }))
+        for i in 0..100 {
+            rows.child(gui.text("row {i}").key("row-{i}").h(20.0).shrink(0.0))
+        }
+        return gui.col().children([
+            gui.text("y={self.y} max={self.max} view={self.view_h}").key("status"),
+            gui.row().gap(8).children([
+                gui.button("to 500").key("to500").on_press(cx.handler(self, fn(p: Page) {
+                    cx.scroll_to_now("list", 0.0, 500.0)
+                })),
+                gui.button("into view 80").key("into80").on_press(cx.handler(self, fn(p: Page) {
+                    cx.scroll_into_view("row-80")
+                })),
+                gui.button("top").key("top").on_press(cx.handler(self, fn(p: Page) {
+                    cx.scroll_to_now("list", 0.0, 0.0)
+                })),
+            ]),
+            rows,
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Scroll", Page {}).run()
+}

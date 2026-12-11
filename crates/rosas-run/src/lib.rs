@@ -12,7 +12,7 @@
 //!   changed state ends the app loop's wait (`Cx.notify` calls it).
 //!
 //! There are two backends behind those functions: a real window ([`window`]) and Rune's
-//! GPU-free [`rune_embed::HeadlessEmbed`] ([`headless`]), which tests drive step by step.
+//! GPU-free [`rosas_embed::HeadlessEmbed`] ([`headless`]), which tests drive step by step.
 
 pub mod headless;
 pub mod native;

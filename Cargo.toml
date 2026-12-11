@@ -12,7 +12,6 @@ license = "MIT"
 # (see crates/rune/README.md, "Depending on Rune").
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "a764d63ce3eb18aaf236a9b99dbd079afce57ac9" }
-rune-embed = { git = "https://github.com/anomalyco/rune", rev = "a764d63ce3eb18aaf236a9b99dbd079afce57ac9" }
 colibri-runtime = { git = "https://github.com/jalatodeguerra/Colibri", rev = "978323f0ea1a0b51b72f87787020a5b0ff83b003", default-features = false }
 colibri-std = { git = "https://github.com/jalatodeguerra/Colibri", rev = "978323f0ea1a0b51b72f87787020a5b0ff83b003", default-features = false }
 

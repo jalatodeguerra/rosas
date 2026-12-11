@@ -1,0 +1,50 @@
+// Controlled inputs, submit, focus events, Tab order and the clipboard.
+import rosas as gui
+
+class Form {
+    name: str = ""
+    notes: str = ""
+    submitted: str = "-"
+    focus: str = "none"
+    upper: str = ""
+}
+
+impl gui.View for Form {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        return gui.col().gap(8).pad(12).children([
+            gui.text("name={self.name}|notes={self.notes}|sub={self.submitted}|focus={self.focus}").key("status"),
+            gui.input().key("name").value(self.name).placeholder("Name")
+                .on_input(cx.input_handler(self, fn(f: Form, t: str) {
+                    f.name = t
+                }))
+                .on_submit(cx.input_handler(self, fn(f: Form, t: str) {
+                    f.submitted = t
+                    f.name = ""
+                }))
+                .on_focus(cx.focus_handler(self, fn(f: Form, on: bool) {
+                    f.focus = if on { "name" } else { "none" }
+                })),
+            gui.textarea().key("notes").value(self.notes).placeholder("Notes")
+                .on_input(cx.input_handler(self, fn(f: Form, t: str) {
+                    f.notes = t
+                }))
+                .on_focus(cx.focus_handler(self, fn(f: Form, on: bool) {
+                    f.focus = if on { "notes" } else { "none" }
+                })),
+            // The program owns the text: whatever is typed here is shown in capitals.
+            gui.input().key("upper").value(self.upper)
+                .on_input(cx.input_handler(self, fn(f: Form, t: str) {
+                    f.upper = t.to_upper()
+                })),
+            // Not controlled: Rune keeps the text.
+            gui.input().key("free"),
+            gui.button("Go").key("go").on_press(cx.handler(self, fn(f: Form) {
+                f.submitted = "pressed"
+            })),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Form", Form {}).run()
+}

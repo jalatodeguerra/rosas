@@ -244,3 +244,150 @@ child views, a native (Cranelift) tier.
 - `stack` is a plain `box` with `.absolute(x, y)` children; its default child flow is not checked
   against a screenshot.
 - The M0 memo-key click bug still applies (headless clicks use `embed:m:<id>`).
+
+
+# M2 notes (input)
+
+## Decision: keys and drag come from a vendored rune-embed (option b)
+
+Option (a), a hook `rune-embed` already offers, does not exist for either:
+
+- `EmbedEvent` has no key or drag variant; `NodeProps` has no `on_drag`, `on_key` or action flag.
+- The El tree is built inside `embed_view`, and the only way into the event queue
+  (`EmbedState::emit`) is `pub(crate)`. A wrapper view (`embed_view` is public) would need its own
+  state and its own `EmbedHandle`, whose fields are private; `build_app` is the only constructor.
+- Rune's own `App` has `on_key`/`on_key_capture`/`keymap`, but they are `fn` pointers over
+  `&mut EmbedState`, which has nothing to put an event into; and `HeadlessEmbed` would not run
+  them at all (it builds its `Runtime` internally), so no test could cover them.
+
+So `crates/rosas-embed` is `rune-embed` at the pinned rev (same as `Cargo.toml`), MIT, licence
+kept, differences listed in [crates/rosas-embed/VENDORED.md](crates/rosas-embed/VENDORED.md)
+(about 400 lines of diff, each marked `ROSAS`). The Rune and Colibri pins did not change.
+What the copy adds: `SetKeymap` + `Action` events (Rune's own `Keymap`, so chords, multi-stroke
+sequences and focus-bubbling dispatch are Rune's), `on_drag` + `Drag` events, `on_scroll` +
+`Scroll` events, clipboard commands, `newline_on_return` for multi-line fields, and the fix for
+the memo-key bug of M0 (so `Focus`, `ScrollTo`, `ScrollIntoView` and node clicks work).
+
+## What was built, per item
+
+1. **Text field.** `gui.input()` (single line) and `gui.textarea()` (multi-line; Rune's
+   `TextInput` supports it: Enter breaks the line, Ctrl+Enter submits; Rune's own default is the
+   reverse, so `newline_on_return` was added). `.value(s)`, `.placeholder`, `.secure`,
+   `.read_only`, `.max_len`, `.on_input(fn(str))`, `.on_submit(fn(str))`; `cx.input_handler(self,
+   fn(v, str))` makes the handler (re-renders). Without `.value` the field is uncontrolled (Rune
+   keeps the text, no re-render). **seq/ack:** every `input`/`submit` event carries Rune's `seq`;
+   the `Surface` remembers the latest per node (`ack`) and sends it with the value on the next
+   render (`ack_seq` in `set_value` / `set_props`). Rune drops a value whose `ack_seq` is older
+   than the field's own counter, so a render that answers keystroke 1 never overwrites keystroke
+   2. The program may also change the text (upper-casing, clearing on submit): the value goes
+   back with the acknowledged `seq`, and Rune takes it. When only value and ack differ the diff
+   sends the `set_value` op, not a whole `set_props`.
+2. **Focus.** `cx.focus(key)`, `cx.blur()`; `.on_focus(fn(bool))` (`cx.focus_handler`);
+   `.focusable(bool)`; buttons are now focusable. Tab / Shift+Tab are Rune's, in tree order
+   (tested: name, notes, upper, free, go, and back). Commands queue and run *after the next
+   render*, so `c.shown = true; cx.focus("b")` in one handler focuses an element that did not
+   exist yet.
+3. **Keys and actions.** `gui.keymap([gui.bind("ctrl-s", "save"), gui.bind("g g", "top")])`,
+   `App.keymap(km)` (or `cx.set_keymap(km)` at run time), `El.on_action("save", handler)`. An
+   action goes to the focused element and up its ancestors, to the first that handles it; with
+   nothing focused it starts at the root, so window-wide actions go on the root element of the
+   root view. `ctrl-s` and Rune's `ctrl+s` both parse. A binding that starts with a typing
+   character (`n`) is automatically switched off while a text field has focus (verified in a real
+   window and headless); chords (`ctrl-s`), Escape, Tab, F-keys still work inside fields.
+   Not done: raw key events (`on_key(fn(Key))`), key contexts / `when` predicates in `gui.bind`,
+   per-element `key_context`, unbinding.
+4. **Clipboard.** Copy/cut/paste inside inputs are Rune's (tested: Ctrl+A, Ctrl+C, then Ctrl+V into
+   another field, through Rune's in-memory clipboard in headless). `cx.copy(text)` and
+   `cx.read_clipboard(fn(str?))`. The read is a callback, not `get() -> str`: the window answers
+   through the event loop, which the app loop owns, so a blocking call from a handler cannot
+   return the answer. Not tested against the OS clipboard (no desktop session here).
+5. **Scrolling and long lists.** `cx.scroll_to(key, x, y)` (eased), `cx.scroll_to_now`,
+   `cx.scroll_into_view(key)`, `.on_scroll(fn(gui.Scroll))` (offset, max, viewport size).
+   `gui.VirtualList.new(key, row_h)`: fixed row height, a window of rows plus overscan between two
+   empty blocks of the right height; re-renders only when the visible rows come within half the
+   overscan of the drawn edge. `scroll_to_row`. Rune's own `virtual_rows` is an `El` builder with
+   a row closure (Rust side), so it cannot be reached through a retained-tree protocol; the
+   helper is Colibri-side windowing, as the task allowed. Rows must have one height; variable
+   heights are not supported.
+6. **Drag.** `.on_drag(fn(gui.Drag))` (`cx.drag_handler`): `phase` "down"/"move"/"up", `x`/`y`
+   (in the element), `wx`/`wy` (in the window), `dx`/`dy`, `cancelled`. For drop targets,
+   `.on_layout(fn(gui.Rect))` (`cx.layout_handler`) reports an element's window rectangle and
+   `Rect.contains(wx, wy)` does the hit test; the `drag` test program drops a card on the column
+   under the pointer. Rune's drag starts after a few points of travel (down, then moves); an Up
+   with `cancelled` is an abort.
+7. **Headless tests** (`tests/m2.rs`, 19 tests, no sleeps): `Headless::settle()` runs the program
+   until it has taken every event Rune emitted and is waiting for the next, counted by a pair of
+   counters in `native.rs` (events put in the channel vs. taken out by `next_event`, plus a
+   "waiting" flag), with Rune frames in between; it ends on a condition, not a delay. New driver
+   methods: `key("ctrl-s")`, `type_text`, `type_burst` (events pile up unseen: the stale-echo
+   case), `focus`, `focused`, `click_at`, `pointer_down/move/up`, `wheel`, `scroll_offset`, `rect`,
+   `input_value`, `input_seq`, `animate`, `clipboard_text`. This also removes the M0/M1 gap-4
+   polling for these tests (the older tests still use `until`).
+8. **Example** `examples/form`; `bench/list`.
+
+Also checked by hand in a real X11 window (Xvfb, Rune's CPU painter, keys and pointer injected
+with XTEST, since no window manager gave the window focus a `XSetInputFocus` was needed): typing
+into the form, Tab, Ctrl+S with a field focused, `n` typed into a field (a letter, not an
+action), and dragging the card of the `drag` program onto another column. Not run on Windows or
+macOS.
+
+## Numbers
+
+Same box (4 cores, noisy), release unless noted, `bench/list` (`rosas-run --headless bench/list`),
+three runs, typical value:
+
+| What | Time |
+|---|---|
+| 10,000 rows as elements (50,002 nodes, 5.4 MB JSON): build / encode / Rune `replace_tree` | 85 ms / 860 ms / 150 ms |
+| the same, dev profile | 480 ms / 4.4 s / 590 ms |
+| `VirtualList`, first render (99 nodes, 11 KB): build + encode + Rune | 2.1 to 3.8 ms |
+| window moves 40 rows (every row replaced, 22 KB patch) | 3.2 to 3.6 ms |
+| window moves 3 rows (2.5 KB patch) | about 1.0 ms |
+
+So the 10,000-item list that cannot be sent whole (about 1.1 s before Rune lays out anything) costs
+one frame to start and about 1 ms per scroll step. Rune's layout and paint of the 50,000-node
+version were not measured (headless `frame` of it was not timed); the virtual one lays out 99 nodes.
+The scroll step has a longer path in a window: Rune scroll event, Colibri re-render, patch back,
+so rows near the edge appear one or two frames late; the overscan (8 rows, adjustable field) is
+what hides that. Not measured in a window (CPU painter here). Keystroke cost is one `render` of
+the view (the whole tree is rebuilt, as in M1) plus a 100-byte `set_value`.
+
+## Colibri gaps found in M2
+
+1. **Still no downcast of interface values** (gap 1 of M0): every handler builder needs the
+   explicit view (`cx.input_handler(self, fn(f: Form, t: str) ..)`), and now there are six of
+   them (`handler`, `hover_handler`, `input_handler`, `focus_handler`, `drag_handler`,
+   `scroll_handler`, `layout_handler`).
+2. **Cross-package privacy again**: a struct literal for a class with private fields is refused
+   outside the package (`gui.Cx {}` in the bench), so constructors (`Cx.new()`) and accessors
+   (`VirtualList.first_drawn()`) are needed for what a user may read.
+3. **No `fn` default/optional parameters or overloads**, so `scroll_to` / `scroll_to_now` are two
+   methods.
+4. A `fn(str?)` parameter does not accept a `fn(str)` (reasonable), but there is no short form
+   for the common "ignore none" adapter.
+5. `{`...`}` in strings is still doubled (`"{{"`), and a `match` on an enum needs every case:
+   adding eight props meant editing `to_props` and the enum in two places.
+
+## Rune gaps and surprises found in M2
+
+1. **Keymap does not guard typing keys.** `Keymap::bind("n", ..)` eats `n` typed into a focused
+   text field; the docs say to filter with `match_strokes_filtered`, which the runtime itself
+   never calls. Worked around with a `TextInput` key context + `!TextInput` guard (VENDORED.md).
+2. **Multi-line Enter submits** by default (chat-box style); `set_return_inserts_newline` exists
+   on `TextEdit` but not as an `El` or embed prop. Added `newline_on_return`.
+3. **A paste arrives a few frames after the key** (headless: a 60 Hz frame after Ctrl+V was not
+   enough; 0.1 s was), so the headless `key()` helper runs 0.1 s of virtual time.
+4. **Mouse wheel sign**: a negative `dy` scrolls down in `Runtime::wheel`.
+5. **Buttons are not focusable by default** (no Tab stop) unless `focusable: true`; the kit's
+   `button()` now sets it.
+6. The memo-key bug (M0 Rune item 1) is fixed in the vendored copy; its upstream test had never
+   passed at this rev. Worth an upstream issue.
+7. `EmbedOptions` still has no way to set the title or focus the window at run time; and in an
+   X11 session without a window manager the window never gets keyboard focus on its own.
+
+## Not done in M2
+
+Raw key events and key contexts in the Colibri API; variable-height virtual rows; IME/composition
+specifics (Rune's); selection/caret control from Colibri (`SetValue` has a `selection` field the
+kit does not expose); the hover *style*; text input `input_mode` / `text_align` / colours as
+builders (`placeholder_color`, `caret_color`, `selection_color` exist in `NodeProps`).
