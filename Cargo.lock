@@ -2721,13 +2721,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rosas-embed"
+version = "0.0.1"
+dependencies = [
+ "rune",
+ "rustc-hash 2.1.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rosas-run"
 version = "0.0.1"
 dependencies = [
  "colibri-runtime",
  "colibri-std",
+ "rosas-embed",
  "rune",
- "rune-embed",
  "serde_json",
 ]
 
@@ -2904,17 +2914,6 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "zeroize",
-]
-
-[[package]]
-name = "rune-embed"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=a764d63ce3eb18aaf236a9b99dbd079afce57ac9#a764d63ce3eb18aaf236a9b99dbd079afce57ac9"
-dependencies = [
- "rune",
- "rustc-hash 2.1.4",
- "serde",
- "serde_json",
 ]
 
 [[package]]

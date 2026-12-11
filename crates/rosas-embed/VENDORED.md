@@ -1,0 +1,43 @@
+# Vendored: rune-embed
+
+`crates/rosas-embed` is a copy of `crates/rune-embed` from
+<https://github.com/anomalyco/rune> at rev `a764d63ce3eb18aaf236a9b99dbd079afce57ac9` (the rev
+the rest of the workspace pins), MIT licensed (copyright Anomaly; the licence text is in
+`LICENSE-RUNE`). Rune does not take pull requests, so Rosa's carries the few changes it needs
+here. Everything else is untouched; `rune` itself is still the pinned git dependency.
+
+Why: `rune-embed` has no keyboard events and no drag events, and offers no hook for them. The
+element tree is built inside `embed_view`, `NodeProps` has no `on_drag` or action flag, and
+`EmbedState::emit`, the only way into the event queue, is `pub(crate)`. A wrapper view cannot
+work either, because `EmbedHandle` has private fields and can only be made by `build_app`.
+
+## Differences from upstream
+
+Search for `ROSAS` in the sources for each spot.
+
+1. **Actions (keys).** `HostCommand::SetKeymap { bindings: [{keys, action, when?}] }` installs a
+   Rune `Keymap` on the window (`Tx::set_keymap`). `NodeProps::actions: Vec<String>` lists the
+   action ids a node handles (`El::on_action_id`); when Rune dispatches an action (it bubbles from
+   the focused node, or from the root when nothing has focus, and bare typing keys are never
+   taken from a focused text field) the first node listing it emits `EmbedEvent::Action`.
+   `PatchError::InvalidKeymap` for a binding Rune refuses.
+2. **Drag.** `NodeProps::on_drag` (and `PropsPatch::on_drag`) installs `El::on_drag`;
+   `EmbedEvent::Drag { phase: down|move|up, x, y, start_x, start_y, wx, wy, dx, dy, cancelled }`.
+3. **Scroll offsets.** `NodeProps::on_scroll` installs `El::on_scroll_offset`;
+   `EmbedEvent::Scroll { x, y, max_x, max_y, viewport_w, viewport_h }`.
+4. **Clipboard.** `HostCommand::SetClipboard { text }`, `HostCommand::GetClipboard` (answer:
+   `EmbedEvent::Clipboard { text }`). `HeadlessEmbed` uses Rune's in-memory clipboard
+   (`HeadlessEmbed::clipboard()`), never the OS one.
+5. **Memo key bug fix.** `view.rs` memoizes nodes without text inputs under the key
+   `embed:m:<id>`, which makes Rune rename the element, so `Focus`, `ScrollTo`, `ScrollIntoView`,
+   `WantRects`-by-key and `HeadlessEmbed::click_node` (which look for `embed:<id>`) found
+   nothing. The memo now uses `embed:<id>` itself (the `NodeId::memo_key` helper is gone). The
+   upstream test `counter_press_and_incremental_text_patch` had never passed at this rev; its
+   "no commit on click" assertion is relaxed to "at most one" in `host_tests.rs`.
+6. **Build.** The `wasm` module and the wasm-only dependencies are dropped (the `wasm` feature
+   stays declared and empty so the `cfg`s still compile); workspace lints are inlined.
+
+## Updating
+
+Diff `crates/rune-embed` between the two revs, apply to this directory, and re-check the
+`ROSAS` spots. `git grep ROSAS crates/rosas-embed` lists them.

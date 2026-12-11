@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use colibri_runtime::{Ctx, Error, Vm};
-use rune_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed, HostCommand, TreeOp};
+use rosas_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed, HostCommand, TreeOp};
 
 /// What the event channel carries: a Rune event, or a wake-up from `rosas_native.wake()`.
 #[derive(Debug)]
@@ -125,8 +125,8 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
     let sent_count = Rc::clone(&sent);
     module.register_fn("send", move |line: String| -> Result<(), String> {
         let result = match &sink {
-            Sink::Window(handle) => rune_embed::dispatch_ndjson_line(handle, &line).map(|_| ()),
-            Sink::Headless(embed) => rune_embed::parse_command_json(line.trim()).and_then(|cmd| {
+            Sink::Window(handle) => rosas_embed::dispatch_ndjson_line(handle, &line).map(|_| ()),
+            Sink::Headless(embed) => rosas_embed::parse_command_json(line.trim()).and_then(|cmd| {
                 let summary = summarize(&cmd);
                 embed.borrow_mut().dispatch(cmd)?;
                 log.borrow_mut().push(summary);
@@ -152,7 +152,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
                 UNMOUNTED.to_string()
             }
             Some(Incoming::Wake) => WAKE.to_string(),
-            Some(Incoming::Rune(event)) => rune_embed::encode_event_json(&event)
+            Some(Incoming::Rune(event)) => rosas_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
         }
     })?;

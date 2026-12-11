@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use rune_embed::EmbedOptions;
+use rosas_embed::EmbedOptions;
 
 use crate::native::{Backend, Incoming, Sink};
 
@@ -11,7 +11,7 @@ use crate::native::{Backend, Incoming, Sink};
 ///
 /// Must be called on the process main thread (Rune never uses `with_any_thread`).
 pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
-    let (app, handle) = rune_embed::build_app(EmbedOptions::new().title(title).size(640.0, 480.0));
+    let (app, handle) = rosas_embed::build_app(EmbedOptions::new().title(title).size(640.0, 480.0));
     let (tx, rx) = mpsc::channel::<Incoming>();
     let event_tx = tx.clone();
     handle.set_on_event(move |event| {

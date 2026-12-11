@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use colibri_runtime::Vm;
 use rune::Env;
-use rune_embed::{HeadlessEmbed, HostCommand, NodeId, NodeKind};
+use rosas_embed::{HeadlessEmbed, HostCommand, NodeId, NodeKind};
 
 use crate::native::{Backend, Incoming, Sent, Sink};
 
