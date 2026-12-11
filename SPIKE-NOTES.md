@@ -547,8 +547,8 @@ for `rosas_native`, anything on Windows or macOS.
 
 # M4 notes (the board app)
 
-`apps/board`: a Trello/Jira-like board written against `rosas` and `rosas-kit` only (about 2,000 lines
-of Colibri in nine modules, no Rust of its own). Scope as in plan section 5b, first cut and then some:
+`apps/board`: a Trello/Jira-like board written against `rosas` and `rosas-kit` only (about 2,500 lines
+of Colibri in ten files, no Rust of its own). Scope as in plan section 5b, first cut and then some:
 columns and cards, drag and drop, detail panel, list view with sort and filter, keys, several boards
 saved as JSON, light/dark. How to run it and what it does: README.md. Screenshots (Xvfb, Rune's CPU
 painter, XTEST input): `screenshots/board_*.png` next to the plan (light and dark board, panel, list,
