@@ -555,3 +555,282 @@ fn boards_columns_and_prompts() {
     assert_eq!(board(&dir)["columns"][1]["name"], "To do");
     run.close().unwrap();
 }
+
+#[test]
+fn with_the_panel_open_the_arrows_browse_cards_and_a_dialog_blocks_the_keys() {
+    let (mut run, _dir) = start("browse");
+    run.key("down").unwrap();
+    run.key("enter").unwrap();
+    assert!(has_text(&run, "ROS-1"));
+    run.key("down").unwrap();
+    // The panel followed the selection to ROS-2 (its badge is the last ROS- text).
+    let keys = list_keys(&run);
+    assert_eq!(keys.last().map(String::as_str), Some("ROS-2"), "{keys:?}");
+    // A confirm dialog is up: n, arrows and Enter must not move things behind it.
+    run.click_at("panel-delete").unwrap();
+    assert!(run.has("confirm"));
+    run.key("n").unwrap();
+    assert!(
+        !run.has("composer-input"),
+        "n is ignored while a dialog is open"
+    );
+    run.key("down").unwrap();
+    run.key("escape").unwrap();
+    assert!(!run.has("confirm"), "Esc closes the dialog first");
+    assert!(run.has("panel"), "and leaves the panel open");
+    let keys = list_keys(&run);
+    assert_eq!(keys.last().map(String::as_str), Some("ROS-2"), "{keys:?}");
+    run.close().unwrap();
+}
+
+#[test]
+fn arrows_walk_the_list_view() {
+    let (mut run, _dir) = start("list-keys");
+    run.click_at("view-tabs.tab1").unwrap();
+    run.key("down").unwrap();
+    run.key("down").unwrap();
+    run.key("enter").unwrap();
+    assert!(run.has("panel"));
+    // Row 2 is ROS-2; the panel shows its title.
+    assert_eq!(
+        run.input_value("panel-title").as_deref(),
+        Some("Variable-height virtual rows")
+    );
+    run.key("up").unwrap();
+    assert_eq!(
+        run.input_value("panel-title").as_deref(),
+        Some("Right-click and long-press events from Rune")
+    );
+    run.close().unwrap();
+}
+
+#[test]
+fn deleting_a_column_keeps_its_cards_and_deleting_a_board_asks() {
+    let (mut run, dir) = start("columns");
+    run.animate(0.5).unwrap();
+    // Delete "Review": its two cards go to "In progress".
+    run.click_at("colmenu-3").unwrap();
+    run.animate(0.5).unwrap();
+    run.click_at("colmenu.opt4").unwrap();
+    assert!(run.has("confirm"));
+    run.click_at("confirm-ok").unwrap();
+    autosave(&mut run);
+    let b = board(&dir);
+    assert_eq!(b["columns"].as_array().unwrap().len(), 3);
+    assert_eq!(saved_column(&dir, 1).len(), 5, "3 + 2 moved");
+    assert_eq!(b["columns"][2]["name"], "Done");
+
+    // A second board, then delete it through the Board menu.
+    run.click_at("board-new").unwrap();
+    run.type_text("Scratch").unwrap();
+    run.key("enter").unwrap();
+    assert!(dir.join("boards/scratch.json").exists());
+    run.click_at("board-menu").unwrap();
+    run.animate(0.5).unwrap();
+    run.click_at("board-menu.opt3").unwrap(); // Delete board (after the separator)
+    assert!(run.has("confirm"));
+    run.click_at("confirm-ok").unwrap();
+    assert!(!dir.join("boards/scratch.json").exists());
+    assert!(has_text(&run, "Rosa's roadmap"));
+    run.close().unwrap();
+}
+
+#[test]
+fn a_damaged_file_is_reported_and_a_stale_counter_is_repaired() {
+    let dir = data_dir("damaged");
+    std::fs::create_dir_all(dir.join("boards")).unwrap();
+    std::fs::write(dir.join("boards/broken.json"), "{ not json").unwrap();
+    // A hand-edited board: ids up to 9 but the counter says 2, and no columns survived in the
+    // second board.
+    let hand = r#"{"id":"hand","name":"Hand made","prefix":"HM","next_card":2,"next_col":2,
+        "columns":[{"id":1,"name":"Only","cards":[{"id":9,"title":"Nine"}]}]}"#;
+    std::fs::write(dir.join("boards/hand.json"), hand).unwrap();
+    std::fs::write(
+        dir.join("boards/empty.json"),
+        r#"{"id":"empty","name":"Empty one","columns":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"board":"hand"}"#).unwrap();
+    let mut run = start_in(&dir);
+    // The unreadable file is named in a toast; the other boards load; the last board is the one
+    // the settings remember.
+    assert!(
+        run.texts().iter().any(|t| t.contains("broken.json")),
+        "{:?}",
+        run.texts()
+    );
+    assert!(has_text(&run, "Hand made"));
+    assert!(has_text(&run, "Nine"));
+    assert!(has_text(&run, "Empty one"));
+    run.key("n").unwrap();
+    run.type_text("Ten").unwrap();
+    run.key("enter").unwrap();
+    // The new card is HM-10, not HM-2 or HM-9 again.
+    assert!(has_text(&run, "HM-10"), "{:?}", run.texts());
+    run.elapse(0.7).unwrap();
+    // The broken file is left alone, not overwritten.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("boards/broken.json")).unwrap(),
+        "{ not json"
+    );
+    // The empty board got a column.
+    run.click_at("board-0").unwrap();
+    assert!(has_text(&run, "To do"));
+    run.close().unwrap();
+}
+
+/// A board of `per_column` cards in each of four columns, written the way the app saves it.
+fn write_big_board(dir: &Path, per_column: usize) {
+    let labels: Vec<Value> = ["bug", "feature", "design", "docs", "perf", "kit"]
+        .iter()
+        .map(|n| serde_json::json!({"id": n, "name": n, "color": "#5e6ad2"}))
+        .collect();
+    let mut id = 1u64;
+    let mut cols = Vec::new();
+    for (ci, name) in ["To do", "In progress", "Review", "Done"]
+        .iter()
+        .enumerate()
+    {
+        let mut cards = Vec::new();
+        for k in 0..per_column {
+            let first = ["bug", "feature"][k % 2];
+            let second = ["design", "docs", "perf"][k % 3];
+            let who = ["Ada Lovelace", "Grace Hopper", ""][k % 3];
+            let due = if k % 4 == 0 { "2026-12-20" } else { "" };
+            let checks = if k % 5 == 0 {
+                serde_json::json!([{"text": "a", "done": true}, {"text": "b", "done": false}])
+            } else {
+                serde_json::json!([])
+            };
+            cards.push(serde_json::json!({
+                "id": id,
+                "title": format!("Card number {id} with a title that is long enough to wrap on a narrow column"),
+                "labels": [first, second],
+                "assignee": who,
+                "due": due,
+                "checks": checks,
+            }));
+            id += 1;
+        }
+        cols.push(serde_json::json!({"id": ci + 1, "name": name, "cards": cards}));
+    }
+    let board = serde_json::json!({
+        "id": "rosas-roadmap", "name": "Big board", "prefix": "BIG", "next_card": id, "next_col": 5,
+        "labels": labels, "people": ["Ada Lovelace", "Grace Hopper"], "columns": cols,
+    });
+    std::fs::create_dir_all(dir.join("boards")).unwrap();
+    std::fs::write(dir.join(BOARD_FILE), board.to_string()).unwrap();
+}
+
+#[test]
+fn a_board_of_200_cards_loads_scrolls_and_drags() {
+    let dir = data_dir("big");
+    write_big_board(&dir, 50);
+    let mut run = start_in(&dir);
+    assert!(has_text(
+        &run,
+        "Card number 1 with a title that is long enough to wrap on a narrow column"
+    ));
+    assert_eq!(run.texts().iter().filter(|t| *t == "50").count(), 4);
+    // A long column scrolls: the last card is not on screen until it is scrolled to.
+    let before = run.scroll_offset("colbody-1").unwrap().1;
+    run.wheel(390.0, 500.0, -400.0).unwrap();
+    let after = run.scroll_offset("colbody-1").unwrap().1;
+    assert!(after > before, "the column scrolled: {before} -> {after}");
+    // Drag a card from the scrolled column to the top of the next one.
+    // The first card that is fully on screen now (the ones above were scrolled away).
+    let id = (1..=50u32)
+        .find(|i| {
+            run.rect(&format!("card-{i}"))
+                .is_some_and(|r| r[1] > 140.0 && r[1] + r[3] < 860.0)
+        })
+        .expect("a card is on screen");
+    assert!(
+        id > 1,
+        "the column really scrolled (first visible card: {id})"
+    );
+    let c = run.rect("col-2").unwrap();
+    drag_to(
+        &mut run,
+        &format!("card-{id}"),
+        c[0] + c[2] / 2.0,
+        c[1] + 60.0,
+    );
+    autosave(&mut run);
+    assert_eq!(saved_column(&dir, 0).len(), 49);
+    assert_eq!(saved_column(&dir, 1).len(), 51);
+    assert!(saved_column(&dir, 1)[0].starts_with(&format!("Card number {id} ")));
+    run.close().unwrap();
+}
+
+/// `cargo test --release -p rosas-run --test board -- --ignored --nocapture`
+#[test]
+#[ignore = "timing: run with --release and --nocapture"]
+fn board_timing() {
+    use std::time::Instant;
+    let dir = data_dir("timing");
+    write_big_board(&dir, 50);
+    let options = HostOptions {
+        args: vec!["--data".into(), dir.to_string_lossy().into_owned()],
+        env: Some(Vec::new()),
+        unix_time: None,
+    };
+    let t0 = Instant::now();
+    let mut run = Headless::start_with(&app_path(), (1400.0, 900.0), &options).unwrap();
+    run.wait_sent(1).unwrap();
+    run.settle().unwrap();
+    println!("200 cards: load + first render + settle {:?}", t0.elapsed());
+    println!("200 cards: {} nodes", run.node_count());
+    let n = 20;
+
+    // Hover: leave one card, enter another (two renders).
+    let t = Instant::now();
+    for i in 0..n {
+        run.hover(if i % 2 == 0 { "card-3" } else { "card-4" })
+            .unwrap();
+    }
+    println!("hover move: {:?} each", t.elapsed() / n);
+
+    // Typing in the search box (a filtered re-render of 200 cards, then fewer).
+    run.key("/").unwrap();
+    let t = Instant::now();
+    run.type_text("card number 1").unwrap();
+    println!("search keystroke: {:?} each", t.elapsed() / 13);
+    run.click_at("search-clear").unwrap();
+
+    // One frame of a drag: a pointer move while a card is held.
+    let c = centre(&mut run, "card-2");
+    run.pointer_down(c.0, c.1).unwrap();
+    run.pointer_move(c.0 + 12.0, c.1 + 8.0).unwrap();
+    let t = Instant::now();
+    let steps = 40;
+    for i in 0..steps {
+        let y = c.1 + 10.0 + (i as f32) * 6.0;
+        run.pointer_move(c.0 + 20.0 + (i as f32) * 5.0, y).unwrap();
+    }
+    println!(
+        "drag frame (move, render, patch): {:?} each",
+        t.elapsed() / steps
+    );
+    run.pointer_up(c.0 + 300.0, c.1 + 200.0).unwrap();
+
+    // The panel opening.
+    let t = Instant::now();
+    run.click_at("card-9").unwrap();
+    println!("open the panel: {:?}", t.elapsed());
+    run.key("escape").unwrap();
+
+    // The list view: first render and one scroll step.
+    let t = Instant::now();
+    run.click_at("view-tabs.tab1").unwrap();
+    println!(
+        "switch to the list view (200 rows, virtual): {:?}",
+        t.elapsed()
+    );
+    let t = Instant::now();
+    for _ in 0..10 {
+        run.wheel(700.0, 500.0, -300.0).unwrap();
+    }
+    println!("list scroll step: {:?} each", t.elapsed() / 10);
+    run.close().unwrap();
+}

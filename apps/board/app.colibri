@@ -22,6 +22,13 @@ impl gui.View for state.Ctl {
     fn render(self, cx: gui.Cx) -> gui.El {
         self.cx = some(cx)
         let t = cx.theme()
+        if self.renders == 0 {
+            // Files that would not load (see Store.open): say so once.
+            self.renders = 1
+            for p in self.store.problems {
+                self.toasts.show(cx, "Could not read {p}", "warning", 8.0)
+            }
+        }
         let mut main_area = gui.row().key("content").grow(1.0).shrink(1.0).min_h(0.0).min_w(0.0)
         if self.view == "list" {
             main_area.child(view_list.list_view(cx, self))
@@ -48,6 +55,9 @@ impl gui.View for state.Ctl {
 
         // Window-wide actions: they run when nothing deeper handles them.
         root.on_action("app.new", widgets.run(cx, fn() {
+            if self.modal() {
+                return
+            }
             let ci = if self.sel != 0 {
                 if let some(s) = self.board().find(self.sel) { s.col } else { 0 }
             } else {
@@ -61,6 +71,9 @@ impl gui.View for state.Ctl {
             cx.focus("composer-input")
         }))
         root.on_action("app.search", widgets.run(cx, fn() {
+            if self.modal() {
+                return
+            }
             cx.focus("search")
         }))
         root.on_action("app.save", widgets.run(cx, fn() {
@@ -78,19 +91,27 @@ impl gui.View for state.Ctl {
             }
         }))
         root.on_action("ui.down", widgets.run(cx, fn() {
-            self.move_sel(0, 1)
+            if !self.modal() {
+                self.move_sel(0, 1)
+            }
         }))
         root.on_action("ui.up", widgets.run(cx, fn() {
-            self.move_sel(0, -1)
+            if !self.modal() {
+                self.move_sel(0, -1)
+            }
         }))
         root.on_action("ui.left", widgets.run(cx, fn() {
-            self.move_sel(-1, 0)
+            if !self.modal() {
+                self.move_sel(-1, 0)
+            }
         }))
         root.on_action("ui.right", widgets.run(cx, fn() {
-            self.move_sel(1, 0)
+            if !self.modal() {
+                self.move_sel(1, 0)
+            }
         }))
         root.on_action("ui.activate", widgets.run(cx, fn() {
-            if self.sel != 0 {
+            if self.sel != 0 && !self.modal() {
                 self.open_card(self.sel)
             }
         }))

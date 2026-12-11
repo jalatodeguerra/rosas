@@ -92,6 +92,9 @@ pub fn open_store() -> Ctl {
 }
 
 impl Ctl {
+    // A dialog or menu is open: the window-wide keys (n, arrows, Enter) leave the board alone.
+    pub fn modal(self) -> bool => self.prompt != none || self.confirm != "" || self.menu != ""
+
     pub fn board(self) -> model.Board => self.store.boards[self.active]
 
     pub fn dark(self) -> bool => self.store.settings.theme == "dark"
@@ -482,6 +485,7 @@ impl Ctl {
             let next = if at < 0 { 0 } else { clamp(at + dy, 0, ids.len() - 1) }
             self.sel = ids[next]
             self.reveal_in_list(next)
+            self.follow()
             self.notify()
             return
         }
@@ -534,7 +538,15 @@ impl Ctl {
         if let some(cx) = self.cx {
             cx.scroll_into_view("card-{self.sel}")
         }
+        self.follow()
         self.notify()
+    }
+
+    // With the panel open, the selection carries it along: arrows browse cards.
+    fn follow(self) {
+        if self.open_id != 0 && self.sel != 0 && self.sel != self.open_id {
+            self.open_card(self.sel)
+        }
     }
 
     // The ids of the visible cards of column `ci`.

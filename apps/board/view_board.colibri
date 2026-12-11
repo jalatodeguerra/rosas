@@ -123,7 +123,7 @@ fn column_el(cx: gui.Cx, c: state.Ctl, ci: int) -> gui.El {
     let mkey = "col-{ci}"
     head.child(widgets.icon_btn(cx, "colmenu-{col.id}", widgets.G_MORE, "Column menu", fn() {
         if let some(r) = c.anchors.get("colmenu-{col.id}") {
-            c.menu_x = r.x
+            c.menu_x = r.x + r.w - 180.0
             c.menu_y = r.y + r.h
         }
         c.menu = mkey

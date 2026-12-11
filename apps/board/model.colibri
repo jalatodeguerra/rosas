@@ -223,7 +223,16 @@ pub fn valid_due(s: str) -> bool {
     if s == "" {
         return true
     }
-    if s.len() != 10 || s[4..5] != "-" || s[7..8] != "-" {
+    if s.len() != 10 {
+        return false
+    }
+    // Digits and dashes only (this also keeps the byte slices below on character boundaries).
+    for ch in s.chars() {
+        if !"0123456789-".contains("{ch}") {
+            return false
+        }
+    }
+    if s[4..5] != "-" || s[7..8] != "-" {
         return false
     }
     let y = str.parse_int(s[0..4]) or -1
@@ -285,7 +294,26 @@ pub fn now_unix() -> float => datetime.now().to_unix()
 
 pub fn encode(b: Board) -> str => json.encode(b) or ""
 
-pub fn decode(text: str) -> Result[Board] => json.decode[Board](text)
+// Reads a board file. A hand-edited file may lack columns or have a stale card counter, so both
+// are repaired (a new card must never get the id of an existing one).
+pub fn decode(text: str) -> Result[Board] {
+    let mut b = json.decode[Board](text)?
+    let mut top = 0
+    for col in b.columns {
+        for c in col.cards {
+            if c.id > top {
+                top = c.id
+            }
+        }
+    }
+    if b.next_card <= top {
+        b.next_card = top + 1
+    }
+    if b.columns.len() == 0 {
+        b.add_column("To do")
+    }
+    return ok(b)
+}
 
 // A file name for a board called `name`: lowercase letters and digits, "-" between words.
 pub fn slug(name: str) -> str {

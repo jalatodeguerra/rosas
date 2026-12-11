@@ -102,6 +102,9 @@ pub fn topbar(cx: gui.Cx, c: state.Ctl) -> gui.El {
     bar.child(ui.badge(cx, b.prefix).key("board-prefix"))
     bar.child(ui.tabs(cx, ["Board", "List"], if c.view == "list" { 1 } else { 0 }, cx.int_handler(c, fn(cc: state.Ctl, i: int) {
         cc.set_view(if i == 1 { "list" } else { "board" })
+        // A click leaves the tab focused, where Enter would press it again; the kit moves the
+        // focus to the next tab itself after this when the arrow keys were used.
+        cx.blur()
     })).key("view-tabs").mt(t.s3))
     bar.child(gui.spacer())
     bar.child(gui.text(if c.dirty { "Saving..." } else { "Saved" }).key("save-state").size(t.t_sm).color(t.text_faint))
