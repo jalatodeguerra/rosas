@@ -458,7 +458,7 @@ Not done / partial:
   reaches it through the embed). The dimmed layer and the card take the focus, so Esc always works
   after a click inside.
 - **Icons**: no image node. The check mark, chevron and close use text glyphs (`✓ ▾ x`); they render
-  here (Linux, Rune's bundled font) but were not checked on Windows or macOS.
+  here (Linux, Xvfb, Rune's CPU painter) but were not checked on Windows or macOS.
 - **Hover and pressed styles** are re-renders (one `set_props` per change, see the hover test); there
   is no pressed state, only hover and focus.
 - **Rune's focus ring** is drawn when a component moves the focus programmatically (`Focus` with
@@ -530,8 +530,8 @@ disabled switch track that vanished on dark, the placeholder not centred in the 
    component that sets `w_fit` could not be given a width afterwards; the kit never sets `w_fit`. A
    `col` still stretches a button across it: put buttons in a `row`, or give the column
    `.align("start")` (the gallery does).
-4. **Rune applies size changes with a short animation**: a pane resized by a drag has not reached its
-   final width on the next layout; tests `animate(0.5)` before reading the rect.
+4. **A resized pane reaches its final width a few frames later** (probably an animation; not
+   investigated): the split test runs `animate(0.5)` before reading the rect.
 5. **Text size is not measurable from Colibri**, so the tooltip bubble's centring uses an estimated
    width; popups use the trigger's width, which is measured.
 6. Whether `on_layout` re-reports a rect when a scroll container moves an anchor was not checked, so
