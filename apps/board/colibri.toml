@@ -1,0 +1,6 @@
+[package]
+name = "board"
+
+[dependencies]
+rosas = { path = "../../rosas" }
+rosas_kit = { path = "../../rosas-kit" }

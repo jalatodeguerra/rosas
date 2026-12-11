@@ -69,7 +69,9 @@ fn usage(problem: &str) -> ExitCode {
     if !problem.is_empty() {
         eprintln!("rosas-run: {problem}");
     }
-    eprintln!("usage: rosas-run [--size WxH] [--headless [--texts] [--press KEY]... | --script] PATH [PROGRAM ARGS...]");
+    eprintln!(
+        "usage: rosas-run [--size WxH] [--headless [--texts] [--press KEY]... | --script] PATH [PROGRAM ARGS...]"
+    );
     ExitCode::from(2)
 }
 

@@ -1,0 +1,99 @@
+// The root view: the sidebar, the top bar, the board or list, the panel, and the keys.
+
+import rosas as gui
+import rosas_kit as ui
+import model
+import state
+import widgets
+import view_board
+import view_chrome
+import view_list
+import view_panel
+
+pub fn keys() -> gui.Keymap {
+    return ui.keymap([
+        gui.bind("n", "app.new"),
+        gui.bind("/", "app.search"),
+        gui.bind("ctrl-s", "app.save"),
+    ])
+}
+
+impl gui.View for state.Ctl {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        self.cx = some(cx)
+        let t = cx.theme()
+        let mut main_area = gui.row().key("content").grow(1.0).shrink(1.0).min_h(0.0).min_w(0.0)
+        if self.view == "list" {
+            main_area.child(view_list.list_view(cx, self))
+        } else {
+            main_area.child(view_board.board_view(cx, self))
+        }
+        if let some(p) = view_panel.panel(cx, self) {
+            main_area.child(p)
+        }
+        let main_col = gui.col().key("main").grow(1.0).shrink(1.0).min_w(0.0).h_full()
+        main_col.child(view_chrome.topbar(cx, self))
+        main_col.child(ui.divider(cx))
+        main_col.child(main_area)
+
+        let root = gui.row().key("app").children([view_chrome.sidebar(cx, self), ui.vdivider(cx), main_col])
+        view_chrome.overlays(cx, self)
+        self.toasts.layer(cx)
+        // The drag ghost follows the pointer, above everything.
+        if self.drag.active {
+            if let some(card) = self.card(self.drag.card) {
+                cx.overlay(view_board.card_el(cx, self, card, true))
+            }
+        }
+
+        // Window-wide actions: they run when nothing deeper handles them.
+        root.on_action("app.new", widgets.run(cx, fn() {
+            let ci = if self.sel != 0 {
+                if let some(s) = self.board().find(self.sel) { s.col } else { 0 }
+            } else {
+                0
+            }
+            if self.view == "list" {
+                self.set_view("board")
+            }
+            self.composer = ci
+            self.draft = ""
+            cx.focus("composer-input")
+        }))
+        root.on_action("app.search", widgets.run(cx, fn() {
+            cx.focus("search")
+        }))
+        root.on_action("app.save", widgets.run(cx, fn() {
+            self.flush()
+        }))
+        root.on_action("ui.close", widgets.run(cx, fn() {
+            if self.menu != "" {
+                self.menu = ""
+            } else if self.composer >= 0 {
+                self.composer = -1
+            } else if self.open_id != 0 {
+                self.close_panel()
+            } else if self.search != "" {
+                self.search = ""
+            }
+        }))
+        root.on_action("ui.down", widgets.run(cx, fn() {
+            self.move_sel(0, 1)
+        }))
+        root.on_action("ui.up", widgets.run(cx, fn() {
+            self.move_sel(0, -1)
+        }))
+        root.on_action("ui.left", widgets.run(cx, fn() {
+            self.move_sel(-1, 0)
+        }))
+        root.on_action("ui.right", widgets.run(cx, fn() {
+            self.move_sel(1, 0)
+        }))
+        root.on_action("ui.activate", widgets.run(cx, fn() {
+            if self.sel != 0 {
+                self.open_card(self.sel)
+            }
+        }))
+        return root
+    }
+}

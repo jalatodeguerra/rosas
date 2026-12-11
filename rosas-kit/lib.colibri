@@ -498,6 +498,9 @@ fn popup_list(cx: gui.Cx, key: str, labels: List[str], kinds: List[str], marked:
     }
     let pop = gui.col().key("{key}.pop").absolute(x, y).w(w).pad(4.0).fill(t.raised).radius(t.r_md)
         .border(1.0, t.border_strong).role("listbox")
+    // A click on a row that cannot be chosen (or a separator) must not fall through to the scrim
+    // behind the popup, which would close it: the popup takes presses itself.
+    pop.on_press(gui.Handler { run: fn() {} })
     pop.on_action("ui.close", run_h(cx, close))
     pop.on_action("ui.down", run_h(cx, fn() {
         step(hi, 1)

@@ -1,0 +1,227 @@
+// The card detail panel, docked on the right: title, status, assignee, due date, labels,
+// description, checklist and comments. Every edit goes straight to the card (and is saved
+// after a pause), there is no "save" button.
+
+import rosas as gui
+import rosas_kit as ui
+import model
+import state
+import widgets
+
+fn prop_row(cx: gui.Cx, name: str, control: gui.El) -> gui.El {
+    let t = cx.theme()
+    let r = gui.row().gap(t.s3).align("center").min_h(32.0)
+    r.child(gui.text(name).size(t.t_sm).color(t.text_muted).w(84.0).shrink(0.0))
+    r.child(control.grow(1.0))
+    return r
+}
+
+fn section(cx: gui.Cx, title: str, extra: str) -> gui.El {
+    let t = cx.theme()
+    let r = gui.row().gap(8.0).align("center")
+    r.child(widgets.caption(cx, title))
+    if extra != "" {
+        r.child(gui.text(extra).size(t.t_sm).color(t.text_faint))
+    }
+    return r
+}
+
+fn label_toggle(cx: gui.Cx, c: state.Ctl, card: model.Card, l: model.Label) -> gui.El {
+    let t = cx.theme()
+    let on = card.has_label(l.id)
+    let key = "lab-{l.id}"
+    let hov = cx.get_flag("h:{key}")
+    let tint = gui.mix(t.surface, l.color, if t.dark { 0.3 } else { 0.16 })
+    let ink = gui.mix(l.color, t.text, if t.dark { 0.35 } else { 0.45 })
+    let e = gui.row().key(key).h(26.0).shrink(0.0).px(10.0).gap(4.0).radius(13.0).align("center").cursor("pointer")
+        .fill(if on { tint } else if hov { t.surface_hover } else { "#00000000" })
+        .border(1.0, if on { l.color } else { t.border_strong })
+    e.role("checkbox").label(l.name).focusable(true)
+    if on {
+        e.child(gui.text(widgets.G_CHECK).size(t.t_xs).weight(700).color(ink))
+    }
+    e.child(gui.text(l.name).size(t.t_sm).weight(500).color(if on { ink } else { t.text_muted }))
+    e.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    let flip = widgets.run(cx, fn() {
+        c.toggle_label(card.id, l.id)
+    })
+    e.on_press(flip)
+    e.on_action("ui.activate", flip)
+    return e
+}
+
+fn checklist(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
+    let t = cx.theme()
+    let id = card.id
+    let n = card.checks.len()
+    let done = card.done_count()
+    let sec = gui.col().gap(t.s2)
+    sec.child(section(cx, "Checklist", if n > 0 { "{done}/{n}" } else { "" }))
+    if n > 0 {
+        let frac = float(done) / float(n)
+        let bar = gui.row().h(6.0).shrink(0.0).radius(3.0).fill(t.surface_active)
+        if frac > 0.0 {
+            bar.child(gui.col().key("check-progress").w_frac(frac).h_full().radius(3.0).fill(t.success))
+        }
+        sec.child(bar)
+    }
+    for i in 0..n {
+        let ch = card.checks[i]
+        let row = gui.row().key("check-{i}").gap(t.s2).align("start").min_h(28.0)
+        row.child(ui.checkbox(cx, "", ch.done, fn(v: bool) {
+            c.toggle_check(id, i)
+        }).key("check-box-{i}"))
+        row.child(gui.text(ch.text).size(t.t_md).color(if ch.done { t.text_faint } else { t.text }).wrap_text().grow(1.0).shrink(1.0).pt(1.0))
+        row.child(widgets.icon_btn(cx, "check-del-{i}", widgets.G_CLOSE, "Remove item", fn() {
+            c.remove_check(id, i)
+        }))
+        sec.child(row)
+    }
+    sec.child(widgets.line_input(cx, "check-new", c.check_draft, "Add an item", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+        cc.check_draft = s
+    }), fn(s: str) {
+        c.add_check(id, s)
+        c.check_draft = ""
+        cx.notify()
+    }))
+    return sec
+}
+
+fn comments(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
+    let t = cx.theme()
+    let id = card.id
+    let sec = gui.col().gap(t.s3)
+    sec.child(section(cx, "Comments", if card.comments.len() > 0 { "{card.comments.len()}" } else { "" }))
+    for i in 0..card.comments.len() {
+        let m = card.comments[i]
+        let row = gui.row().key("comment-{i}").gap(t.s2).align("start")
+        row.child(ui.avatar(cx, m.author).sm())
+        let body = gui.col().gap(2.0).grow(1.0).shrink(1.0)
+        body.child(gui.row().gap(8.0).align("center").children([
+            gui.text(m.author).size(t.t_sm).weight(600).color(t.text),
+            gui.text(model.ago(m.at)).size(t.t_xs).color(t.text_faint),
+        ]))
+        body.child(gui.text(m.text).size(t.t_md).color(t.text).wrap_text())
+        row.child(body)
+        sec.child(row)
+    }
+    let post = fn(s: str) {
+        c.add_comment(id, s)
+        c.comment_draft = ""
+    }
+    sec.child(widgets.area_input(cx, "comment-new", c.comment_draft, "Write a comment...", 64.0, cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+        cc.comment_draft = s
+    }), fn(s: str) {
+        post(s)
+        cx.notify()
+    }))
+    sec.child(gui.row().justify("end").child(
+        ui.button(cx, "Comment").primary().sm().key("comment-post").disabled_if(c.comment_draft.trim() == "").on_press(widgets.run(cx, fn() {
+            post(c.comment_draft)
+        }))
+    ))
+    return sec
+}
+
+// The panel, or `none` when no card is open.
+pub fn panel(cx: gui.Cx, c: state.Ctl) -> gui.El? {
+    if c.open_id == 0 {
+        return none
+    }
+    let found = c.card(c.open_id)
+    if let none = found {
+        return none
+    }
+    let card = found.expect("checked")
+    let t = cx.theme()
+    let b = c.board()
+    let id = card.id
+    let spot = b.find(id).expect("the card is on the board")
+
+    let head = gui.row().key("panel-head").h(52.0).shrink(0.0).px(t.s5).gap(t.s2).align("center")
+    head.child(ui.badge(cx, b.key_of(id)).key("panel-key"))
+    head.child(gui.spacer())
+    head.child(widgets.danger_ghost(cx, "panel-delete", "Delete card", fn() {
+        c.ask_confirm("card", id)
+    }))
+    head.child(widgets.icon_btn(cx, "panel-close", widgets.G_CLOSE, "Close panel", fn() {
+        c.close_panel()
+    }))
+
+    let body = gui.col().gap(t.s4).px(t.s5).pt(t.s2).pb(t.s6)
+    let title = widgets.line_input(cx, "panel-title", card.title, "Card title", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+        cc.set_title(id, s)
+    }), fn(s: str) {})
+    title.size(t.t_xl).weight(600).py(8.0)
+    body.child(title)
+
+    // Status, assignee, due date, labels.
+    let names: List[str] = []
+    for col in b.columns {
+        names.push(col.name)
+    }
+    let props = gui.col().gap(t.s2)
+    props.child(prop_row(cx, "Status", ui.select(cx, names, spot.col, cx.int_handler(c, fn(cc: state.Ctl, i: int) {
+        cc.set_status(id, i)
+    })).key("panel-status")))
+    let people = ["Unassigned"]
+    let mut who = 0
+    for i in 0..b.people.len() {
+        people.push(b.people[i])
+        if b.people[i] == card.assignee {
+            who = i + 1
+        }
+    }
+    props.child(prop_row(cx, "Assignee", ui.select(cx, people, who, cx.int_handler(c, fn(cc: state.Ctl, i: int) {
+        cc.set_assignee(id, if i == 0 { "" } else { people[i] })
+    })).key("panel-assignee")))
+    if c.due_card != id {
+        c.due_card = id
+        c.due_draft = card.due
+    }
+    let bad = !model.valid_due(c.due_draft)
+    let due = gui.col().gap(4.0)
+    due.child(gui.row().gap(t.s2).align("center").children([
+        widgets.line_input(cx, "panel-due", c.due_draft, "YYYY-MM-DD", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+            cc.due_draft = s.trim()
+            if model.valid_due(cc.due_draft) {
+                cc.set_due(id, cc.due_draft)
+            }
+        }), fn(s: str) {}).grow(1.0),
+        ui.button(cx, "Today").ghost().sm().key("panel-due-today").on_press(widgets.run(cx, fn() {
+            c.due_draft = model.today()
+            c.set_due(id, c.due_draft)
+        })),
+        ui.button(cx, "Clear").ghost().sm().key("panel-due-clear").on_press(widgets.run(cx, fn() {
+            c.due_draft = ""
+            c.set_due(id, "")
+        })),
+    ]))
+    if bad {
+        due.child(gui.text("Use a real date, like {model.today()}").key("panel-due-error").size(t.t_sm).color(t.danger_text))
+    }
+    props.child(prop_row(cx, "Due", due))
+    let labs = gui.row().gap(6.0).wrap()
+    for l in b.labels {
+        labs.child(label_toggle(cx, c, card, l))
+    }
+    props.child(prop_row(cx, "Labels", labs).align("start"))
+    body.child(props)
+
+    body.child(gui.col().gap(t.s2).children([
+        section(cx, "Description", ""),
+        widgets.area_input(cx, "panel-desc", card.desc, "Add a description...", 96.0, cx.input_handler(c, fn(cc: state.Ctl, s: str) {
+            cc.set_desc(id, s)
+        }), fn(s: str) {}),
+    ]))
+    body.child(checklist(cx, c, card))
+    body.child(comments(cx, c, card))
+
+    let p = gui.col().key("panel").w(460.0).h_full().shrink(0.0).fill(t.surface)
+    p.role("dialog").label("Card {b.key_of(id)}")
+    p.child(head)
+    p.child(gui.scroll().key("panel-body").grow(1.0).shrink(1.0).min_h(0.0).child(body))
+    return some(gui.row().key("panel-wrap").h_full().shrink(0.0).children([ui.vdivider(cx), p]))
+}

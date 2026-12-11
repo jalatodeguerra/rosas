@@ -1,0 +1,127 @@
+// The list view: every card as a row of a table, sortable by key, title, status and due date.
+// The rows go through `gui.VirtualList`, so a board of thousands of cards draws a screenful.
+
+import rosas as gui
+import rosas_kit as ui
+import model
+import state
+import widgets
+
+const W_KEY = 84.0
+const W_STATUS = 132.0
+const W_WHO = 170.0
+const W_LABELS = 176.0
+const W_DUE = 104.0
+
+fn head_cell(cx: gui.Cx, c: state.Ctl, title: str, sort: str, w: float) -> gui.El {
+    let t = cx.theme()
+    let on = c.sort_key == sort
+    let key = "sort-{sort}"
+    let cell = gui.row().key(key).h(36.0).shrink(0.0).gap(4.0).align("center")
+    if w > 0.0 {
+        cell.w(w)
+    } else {
+        cell.grow(1.0)
+    }
+    cell.child(gui.text(title).size(t.t_sm).weight(600).color(if on { t.text } else { t.text_muted }))
+    if on {
+        cell.child(gui.text(if c.sort_desc { widgets.G_DOWN } else { widgets.G_UP }).size(8.0).color(t.accent_text))
+    }
+    if sort != "" {
+        cell.cursor("pointer").role("button").label("Sort by {title}").focusable(true)
+        let go_sort = widgets.run(cx, fn() {
+            c.sort_by(sort)
+        })
+        cell.on_press(go_sort)
+        cell.on_action("ui.activate", go_sort)
+    }
+    return cell
+}
+
+fn cell(w: float) -> gui.El {
+    let e = gui.row().gap(6.0).align("center").shrink(0.0)
+    if w > 0.0 {
+        e.w(w)
+    } else {
+        e.grow(1.0).shrink(1.0).min_w(0.0)
+    }
+    return e
+}
+
+fn table_row(cx: gui.Cx, c: state.Ctl, r: state.Row) -> gui.El {
+    let t = cx.theme()
+    let b = c.board()
+    let card = r.card
+    let id = card.id
+    let key = "lrow-{id}"
+    let hov = cx.get_flag("h:{key}")
+    let sel = c.sel == id
+    let row = gui.row().key(key).gap(t.s3).px(t.s5).align("center").cursor("pointer")
+        .fill(if sel { t.accent_soft } else if hov { t.surface_hover } else { "#00000000" })
+    row.role("button").label("{b.key_of(id)} {card.title}")
+    row.child(cell(W_KEY).child(gui.text(b.key_of(id)).size(t.t_sm).color(t.text_muted)))
+    row.child(cell(0.0).child(gui.text(card.title).size(t.t_md).weight(500).color(t.text).truncate()))
+    let st = cell(W_STATUS)
+    st.child(gui.col().w(8.0).h(8.0).shrink(0.0).radius(4.0).fill(widgets.status_color(r.col, b.columns.len())))
+    st.child(gui.text(b.columns[r.col].name).size(t.t_md).color(t.text).truncate())
+    row.child(st)
+    let who = cell(W_WHO)
+    if card.assignee != "" {
+        who.child(ui.avatar(cx, card.assignee).sm())
+        who.child(gui.text(card.assignee).size(t.t_md).color(t.text).truncate())
+    } else {
+        who.child(gui.text("Unassigned").size(t.t_md).color(t.text_faint))
+    }
+    row.child(who)
+    let labs = cell(W_LABELS)
+    for lid in card.labels {
+        if let some(l) = b.label(lid) {
+            labs.child(ui.chip(cx, l.name, l.color))
+        }
+    }
+    row.child(labs)
+    let due = cell(W_DUE)
+    if card.due != "" {
+        let s = model.due_state(card.due)
+        due.child(gui.text(model.short_date(card.due)).size(t.t_md)
+            .color(if s == "overdue" { t.danger_text } else if s == "soon" { t.warning } else { t.text_muted }))
+    }
+    row.child(due)
+    row.on_hover(fn(h: bool) {
+        cx.set_flag("h:{key}", h)
+    })
+    row.on_press(widgets.run(cx, fn() {
+        c.open_card(id)
+    }))
+    return row
+}
+
+pub fn list_view(cx: gui.Cx, c: state.Ctl) -> gui.El {
+    let t = cx.theme()
+    let rows = c.rows()
+    let total = c.board().card_count()
+    let head = gui.row().key("list-head").gap(t.s3).px(t.s5).align("center").h(36.0).shrink(0.0).fill(t.surface)
+    head.child(head_cell(cx, c, "Key", "key", W_KEY))
+    head.child(head_cell(cx, c, "Title", "title", 0.0))
+    head.child(head_cell(cx, c, "Status", "status", W_STATUS))
+    head.child(head_cell(cx, c, "Assignee", "", W_WHO))
+    head.child(head_cell(cx, c, "Labels", "", W_LABELS))
+    head.child(head_cell(cx, c, "Due", "due", W_DUE))
+    let table = gui.col().key("list").grow(1.0).shrink(1.0).min_w(0.0)
+    table.child(head)
+    table.child(ui.divider(cx))
+    if rows.len() == 0 {
+        table.child(gui.col().grow(1.0).align("center").justify("center").gap(4.0).children([
+            gui.text("No cards match").size(t.t_lg).weight(600).color(t.text),
+            gui.text("Try a different search.").size(t.t_md).color(t.text_muted),
+        ]))
+    } else {
+        table.child(c.list.view(cx, rows.len(), fn(i: int) -> gui.El {
+            return table_row(cx, c, rows[i])
+        }).grow(1.0).shrink(1.0).min_h(0.0))
+    }
+    table.child(ui.divider(cx))
+    table.child(gui.row().h(30.0).shrink(0.0).px(t.s5).align("center").child(
+        gui.text("{rows.len()} of {total} cards").key("list-count").size(t.t_sm).color(t.text_muted)))
+    return table
+}

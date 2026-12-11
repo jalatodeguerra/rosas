@@ -1,0 +1,162 @@
+// Where the boards live and how they are saved: one JSON file per board in `<data>/boards/`,
+// the user's settings in `<data>/settings.json`. Every write goes to a temporary file next to
+// the target first and is then renamed over it, so a crash leaves the old file or the new one.
+//
+// The data folder, first match wins:
+//   1. `--data DIR` on the command line (`rosas-run apps/board --data DIR`)
+//   2. the environment variable ROSAS_BOARD_DATA
+//   3. `$XDG_DATA_HOME/rosas-board`, or `~/.local/share/rosas-board`
+//   4. `%APPDATA%\rosas-board` on Windows
+//   5. `./rosas-board-data`
+
+import fs
+import json
+import os
+import path
+import model
+
+pub struct Settings {
+    pub theme: str = "light"
+    pub board: str = ""
+    pub view: str = "board"
+    pub user: str = "You"
+}
+
+pub fn data_dir() -> str {
+    let args = os.args()
+    let mut i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--data" && i + 1 < args.len() {
+            return args[i + 1]
+        }
+        if a.starts_with("--data=") {
+            return a[7..a.len()]
+        }
+        i += 1
+    }
+    if let some(d) = os.env("ROSAS_BOARD_DATA") {
+        if d != "" {
+            return d
+        }
+    }
+    if let some(d) = os.env("XDG_DATA_HOME") {
+        if d != "" {
+            return path.join(d, "rosas-board")
+        }
+    }
+    if let some(h) = os.env("HOME") {
+        if h != "" {
+            return path.join(path.join(h, ".local/share"), "rosas-board")
+        }
+    }
+    if let some(d) = os.env("APPDATA") {
+        if d != "" {
+            return path.join(d, "rosas-board")
+        }
+    }
+    return "rosas-board-data"
+}
+
+fn write_atomic(file: str, text: str) -> Result[()] {
+    let tmp = "{file}.tmp"
+    fs.write(tmp, text).context("writing {tmp}")?
+    fs.rename(tmp, file).context("replacing {file}")?
+    return ok(())
+}
+
+pub class Store {
+    dir: str
+    boards: List[model.Board] = []
+    settings: Settings = Settings {}
+    // What went wrong while loading (a file that would not parse), for the app to tell the user.
+    problems: List[str] = []
+    // How many times a board file was written (tests look at it).
+    writes: int = 0
+}
+
+impl Store {
+    // Opens the data folder (made when missing), reads the settings and every board. With no
+    // board on disk it writes the sample board, so the first run has something to show.
+    pub fn open(dir: str) -> Store {
+        let s = Store { dir: dir }
+        fs.create_dir(path.join(dir, "boards")) or |e| {
+            s.problems.push("{e}")
+        }
+        let sf = path.join(dir, "settings.json")
+        if fs.exists(sf) {
+            let text = fs.read(sf) or ""
+            s.settings = json.decode[Settings](text) or |e| {
+                s.problems.push("settings.json: {e}")
+                Settings {}
+            }
+        }
+        let names = fs.list(path.join(dir, "boards")) or []
+        for n in names {
+            if !n.ends_with(".json") {
+                continue
+            }
+            let file = path.join(path.join(dir, "boards"), n)
+            let text = fs.read(file) or |e| {
+                s.problems.push("{n}: {e}")
+                continue
+            }
+            let b = model.decode(text) or |e| {
+                s.problems.push("{n}: {e}")
+                continue
+            }
+            s.boards.push(b)
+        }
+        if s.boards.len() == 0 {
+            let b = model.sample_board()
+            s.boards.push(b)
+            s.save_board(b) or |e| {
+                s.problems.push("{e}")
+            }
+        }
+        return s
+    }
+
+    pub fn board_file(self, id: str) -> str => path.join(path.join(self.dir, "boards"), "{id}.json")
+
+    pub fn save_board(self, b: model.Board) -> Result[()] {
+        write_atomic(self.board_file(b.id), model.encode(b))?
+        self.writes += 1
+        return ok(())
+    }
+
+    pub fn save_settings(self) -> Result[()] {
+        let text = json.encode(self.settings) or ""
+        return write_atomic(path.join(self.dir, "settings.json"), text)
+    }
+
+    pub fn delete_board(self, id: str) {
+        let f = self.board_file(id)
+        if fs.exists(f) {
+            fs.remove(f) or |e| {
+                self.problems.push("{e}")
+            }
+        }
+    }
+
+    // An id for a new board called `name` that no other board has.
+    pub fn fresh_id(self, name: str) -> str {
+        let base = model.slug(name)
+        let mut id = base
+        let mut n = 2
+        while self.has(id) {
+            id = "{base}-{n}"
+            n += 1
+        }
+        return id
+    }
+
+    pub fn has(self, id: str) -> bool {
+        for b in self.boards {
+            if b.id == id {
+                return true
+            }
+        }
+        return false
+    }
+}

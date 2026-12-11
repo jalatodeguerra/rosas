@@ -1,0 +1,404 @@
+// The board's data: plain structs that `json.encode` writes as they are and `json.decode` reads
+// back, one JSON file per board. A card's status is the column that holds it, so moving a card
+// between columns is the whole of "changing its status".
+//
+// Dates are text, `YYYY-MM-DD` (due dates) and Unix seconds (comments), so a file reads well and
+// sorts by plain comparison.
+
+import datetime
+import json
+import str
+
+pub struct Label {
+    pub id: str
+    pub name: str
+    pub color: str
+}
+
+pub struct Check {
+    pub text: str
+    pub done: bool = false
+}
+
+pub struct Comment {
+    pub author: str
+    pub text: str
+    pub at: float = 0.0
+}
+
+pub struct Card {
+    pub id: int
+    pub title: str
+    pub desc: str = ""
+    pub labels: List[str] = []
+    pub assignee: str = ""
+    pub due: str = ""
+    pub checks: List[Check] = []
+    pub comments: List[Comment] = []
+}
+
+pub struct Column {
+    pub id: int
+    pub name: str
+    pub cards: List[Card] = []
+}
+
+pub struct Board {
+    pub id: str
+    pub name: str
+    pub prefix: str = "CARD"
+    pub next_card: int = 1
+    pub next_col: int = 1
+    pub labels: List[Label] = []
+    pub people: List[str] = []
+    pub columns: List[Column] = []
+}
+
+// Where a card is: column index and index in that column.
+pub struct Spot {
+    pub col: int
+    pub at: int
+}
+
+impl Card {
+    pub fn done_count(self) -> int {
+        let mut n = 0
+        for c in self.checks {
+            if c.done {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    pub fn has_label(self, id: str) -> bool {
+        for l in self.labels {
+            if l == id {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+impl Board {
+    pub fn key_of(self, id: int) -> str => "{self.prefix}-{id}"
+
+    pub fn card_count(self) -> int {
+        let mut n = 0
+        for c in self.columns {
+            n += c.cards.len()
+        }
+        return n
+    }
+
+    pub fn find(self, id: int) -> Spot? {
+        for ci in 0..self.columns.len() {
+            let cards = self.columns[ci].cards
+            for k in 0..cards.len() {
+                if cards[k].id == id {
+                    return some(Spot { col: ci, at: k })
+                }
+            }
+        }
+        return none
+    }
+
+    pub fn card(self, id: int) -> Card? {
+        if let some(s) = self.find(id) {
+            return some(self.columns[s.col].cards[s.at])
+        }
+        return none
+    }
+
+    // Replaces the card that has the same id (a card is a value: edit a copy, then `put` it).
+    pub fn put(self, c: Card) {
+        if let some(s) = self.find(c.id) {
+            self.columns[s.col].cards[s.at] = c
+        }
+    }
+
+    pub fn label(self, id: str) -> Label? {
+        for l in self.labels {
+            if l.id == id {
+                return some(l)
+            }
+        }
+        return none
+    }
+
+    // Makes a card at the end of column `col` and returns its id.
+    pub fn add_card(mut self, col: int, title: str) -> int {
+        let id = self.next_card
+        self.next_card += 1
+        self.columns[col].cards.push(Card { id: id, title: title })
+        return id
+    }
+
+    // Takes the card out of its column and puts it in column `to` at index `at` (counted in
+    // that column without the card, so moving down one place in the same column is `at + 1`
+    // of the old index). Returns false when there is no such card or column.
+    pub fn move_card(self, id: int, to: int, at: int) -> bool {
+        if to < 0 || to >= self.columns.len() {
+            return false
+        }
+        if let some(s) = self.find(id) {
+            let c = self.columns[s.col].cards.remove(s.at)
+            let list = self.columns[to].cards
+            let k = if at < 0 { 0 } else if at > list.len() { list.len() } else { at }
+            list.insert(k, c)
+            return true
+        }
+        return false
+    }
+
+    pub fn delete_card(self, id: int) {
+        if let some(s) = self.find(id) {
+            self.columns[s.col].cards.remove(s.at)
+        }
+    }
+
+    pub fn add_column(mut self, name: str) -> int {
+        let id = self.next_col
+        self.next_col += 1
+        self.columns.push(Column { id: id, name: name })
+        return self.columns.len() - 1
+    }
+
+    // Removes a column; its cards go to the end of the column on its left (or right, for the
+    // first one), so no card is lost. Returns false for the last remaining column.
+    pub fn remove_column(self, ci: int) -> bool {
+        if self.columns.len() <= 1 || ci < 0 || ci >= self.columns.len() {
+            return false
+        }
+        let gone = self.columns.remove(ci)
+        let heir = if ci > 0 { ci - 1 } else { 0 }
+        for c in gone.cards {
+            self.columns[heir].cards.push(c)
+        }
+        return true
+    }
+
+    pub fn move_column(self, ci: int, to: int) -> bool {
+        if ci < 0 || ci >= self.columns.len() || to < 0 || to >= self.columns.len() || ci == to {
+            return false
+        }
+        let c = self.columns.remove(ci)
+        self.columns.insert(to, c)
+        return true
+    }
+
+    // The ids of the cards whose key, title, description, assignee or label names contain every
+    // word of `query` (case does not matter). An empty query matches all.
+    pub fn matches(self, c: Card, query: str) -> bool {
+        let q = query.trim().to_lower()
+        if q == "" {
+            return true
+        }
+        let mut hay = "{self.key_of(c.id)} {c.title} {c.desc} {c.assignee}"
+        for l in c.labels {
+            if let some(lab) = self.label(l) {
+                hay = "{hay} {lab.name}"
+            }
+        }
+        hay = hay.to_lower()
+        for w in q.split(" ") {
+            if w != "" && !hay.contains(w) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+// ---- dates ----
+
+// Today as `YYYY-MM-DD` (the clock is the host's: frozen in tests).
+pub fn today() -> str => datetime.now().format("%F")
+
+pub fn today_plus(days: int) -> str => datetime.now().add_days(days).format("%F")
+
+// Whether `s` is empty or a real calendar date written `YYYY-MM-DD`.
+pub fn valid_due(s: str) -> bool {
+    if s == "" {
+        return true
+    }
+    if s.len() != 10 || s[4..5] != "-" || s[7..8] != "-" {
+        return false
+    }
+    let y = str.parse_int(s[0..4]) or -1
+    let m = str.parse_int(s[5..7]) or -1
+    let d = str.parse_int(s[8..10]) or -1
+    if y < 1 || m < 1 || m > 12 || d < 1 {
+        return false
+    }
+    return d <= datetime.days_in_month(y, m)
+}
+
+// "Dec 14" (or "Dec 14, 2027" in another year than this one).
+pub fn short_date(s: str) -> str {
+    let dt = datetime.parse(s, "%Y-%m-%d") or {
+        return s
+    }
+    if s[0..4] == today()[0..4] {
+        return dt.format("%b %-d")
+    }
+    return dt.format("%b %-d, %Y")
+}
+
+// "overdue", "soon" (today to two days away), or "" for a card with no urgency.
+pub fn due_state(due: str) -> str {
+    if due == "" {
+        return ""
+    }
+    if due < today() {
+        return "overdue"
+    }
+    if due <= today_plus(2) {
+        return "soon"
+    }
+    return ""
+}
+
+// How long ago `at` (Unix seconds) was, as a person says it.
+pub fn ago(at: float) -> str {
+    let now = datetime.now().to_unix()
+    let s = now - at
+    if s < 60.0 {
+        return "just now"
+    }
+    if s < 3600.0 {
+        return "{int(s / 60.0)}m ago"
+    }
+    if s < 86400.0 {
+        return "{int(s / 3600.0)}h ago"
+    }
+    if s < 86400.0 * 7.0 {
+        return "{int(s / 86400.0)}d ago"
+    }
+    return datetime.from_unix(at).format("%b %-d")
+}
+
+pub fn now_unix() -> float => datetime.now().to_unix()
+
+// ---- files ----
+
+pub fn encode(b: Board) -> str => json.encode(b) or ""
+
+pub fn decode(text: str) -> Result[Board] => json.decode[Board](text)
+
+// A file name for a board called `name`: lowercase letters and digits, "-" between words.
+pub fn slug(name: str) -> str {
+    let mut out = ""
+    let mut dash = false
+    for c in name.to_lower().chars() {
+        let s = "{c}"
+        if "abcdefghijklmnopqrstuvwxyz0123456789".contains(s) {
+            if dash && out != "" {
+                out = "{out}-"
+            }
+            dash = false
+            out = "{out}{s}"
+        } else {
+            dash = true
+        }
+    }
+    return if out == "" { "board" } else { out }
+}
+
+// Up to three capital letters for the card keys of a board: "Rosa's roadmap" -> "ROS".
+pub fn prefix_of(name: str) -> str {
+    let mut out = ""
+    for c in name.to_upper().chars() {
+        let s = "{c}"
+        if "ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(s) {
+            out = "{out}{s}"
+            if out.len() == 3 {
+                break
+            }
+        }
+    }
+    return if out == "" { "CARD" } else { out }
+}
+
+// ---- the sample board ----
+
+pub fn sample_board() -> Board {
+    let labels = [
+        Label { id: "bug", name: "bug", color: "#d93036" },
+        Label { id: "feature", name: "feature", color: "#5e6ad2" },
+        Label { id: "design", name: "design", color: "#a21caf" },
+        Label { id: "docs", name: "docs", color: "#0e7490" },
+        Label { id: "perf", name: "perf", color: "#c2410c" },
+        Label { id: "kit", name: "kit", color: "#2b8a5e" },
+    ]
+    let people = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Margaret Hamilton", "Linus Pauling"]
+    let now = now_unix()
+    let mut b = Board {
+        id: "rosas-roadmap"
+        name: "Rosa's roadmap"
+        prefix: "ROS"
+        next_card: 1
+        next_col: 5
+        labels: labels
+        people: people
+        columns: [
+            Column { id: 1, name: "To do" },
+            Column { id: 2, name: "In progress" },
+            Column { id: 3, name: "Review" },
+            Column { id: 4, name: "Done" },
+        ]
+    }
+    let spec = [
+        (0, "Right-click and long-press events from Rune", ["feature"], "Grace Hopper", 6, "Context menus need more than the primary press. Ask Rune for secondary and long-press events in the embedding protocol."),
+        (0, "Variable-height virtual rows", ["feature", "perf"], "Alan Turing", 12, "VirtualList only handles one row height. Cards and comments have different heights."),
+        (0, "Write the Colibri downcast issue", ["docs"], "", 0, ""),
+        (0, "Text measurement from Colibri", ["feature"], "Ada Lovelace", -2, "Tooltips and popups guess the width of a string. A measure call would fix that."),
+        (0, "Pressed state for buttons", ["design", "kit"], "Margaret Hamilton", 9, ""),
+        (1, "Board app: drag and drop", ["feature", "kit"], "Ada Lovelace", 1, "Move cards within a column and between columns, with a placeholder where the card will land."),
+        (1, "Detail panel", ["design"], "Grace Hopper", 3, "Title, description, labels, assignee, due date, checklist and comments."),
+        (1, "Autosave with a debounce", ["feature"], "Alan Turing", 0, ""),
+        (2, "Keyboard shortcuts through keymaps", ["kit"], "Margaret Hamilton", -1, "n for a new card, / for search, arrows to move the selection, Enter to open."),
+        (2, "Dark theme contrast pass", ["design", "bug"], "Linus Pauling", 4, ""),
+        (3, "Keyed diffing of the element tree", ["perf"], "Alan Turing", -9, ""),
+        (3, "Text input with seq/ack echo", ["feature"], "Grace Hopper", -14, ""),
+        (3, "Component kit: button, select, dialog", ["kit", "design"], "Ada Lovelace", -20, ""),
+        (3, "Headless test driver", ["docs", "kit"], "", 0, ""),
+    ]
+    for (col, title, labs, who, due_in, desc) in spec {
+        let id = b.add_card(col, title)
+        let mut c = b.card(id).expect("the card was just made")
+        c.labels = labs
+        c.assignee = who
+        c.desc = desc
+        if due_in != 0 {
+            c.due = today_plus(due_in)
+        }
+        b.put(c)
+    }
+    // A checklist and a few comments on the cards that have work in them.
+    let mut c6 = b.card(6).expect("card 6")
+    c6.checks = [
+        Check { text: "Cards report their rectangles", done: true },
+        Check { text: "Drop indicator while dragging", done: true },
+        Check { text: "Reorder within a column", done: true },
+        Check { text: "Autoscroll near the edges", done: false },
+        Check { text: "Keyboard alternative to dragging", done: false },
+    ]
+    c6.comments = [
+        Comment { author: "Grace Hopper", text: "Placeholder should keep the height of the card being moved.", at: now - 7200.0 },
+        Comment { author: "Ada Lovelace", text: "Done in the first cut. Next: autoscroll.", at: now - 1500.0 },
+    ]
+    b.put(c6)
+    let mut c7 = b.card(7).expect("card 7")
+    c7.checks = [
+        Check { text: "Title and description", done: true },
+        Check { text: "Labels and assignee", done: false },
+        Check { text: "Checklist", done: false },
+    ]
+    b.put(c7)
+    let mut c9 = b.card(9).expect("card 9")
+    c9.comments = [Comment { author: "Alan Turing", text: "Esc closes the panel, Enter opens the selected card.", at: now - 86400.0 * 2.0 }]
+    b.put(c9)
+    return b
+}

@@ -428,6 +428,30 @@ fn both_themes_keep_text_readable() {
 }
 
 #[test]
+fn a_click_on_a_menu_row_that_cannot_be_chosen_does_not_close_the_menu() {
+    // Found by the board app: such a click used to fall through to the scrim behind the popup.
+    let mut run = start_at(program("examples/gallery"), (1100.0, 900.0));
+    run.click_at("menu-actions").unwrap();
+    assert!(run.has("menu-actions.pop"));
+    run.animate(0.5).unwrap();
+    // Row 2 is the disabled "Move (soon)", row 3 the separator.
+    run.click_at("menu-actions.opt2").unwrap();
+    assert!(
+        run.has("menu-actions.pop"),
+        "a disabled row keeps the menu open"
+    );
+    run.click_at("menu-actions.opt3").unwrap();
+    assert!(
+        run.has("menu-actions.pop"),
+        "a separator keeps the menu open"
+    );
+    // A click outside still closes it.
+    run.click_at("show-toast").unwrap();
+    assert!(!run.has("menu-actions.pop"));
+    run.close().unwrap();
+}
+
+#[test]
 fn the_gallery_renders_in_both_themes_and_rune_accepts_every_prop() {
     let mut run = start_at(program("examples/gallery"), (1100.0, 900.0));
     // (the keymap goes first as `other`)
