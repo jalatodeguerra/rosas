@@ -29,10 +29,10 @@ fn main() {
 }
 ```
 
-## Status: M3 (component kit and theme)
+## Status: M4 (the board app)
 
 Not a released library yet; the API will change. [SPIKE-NOTES.md](SPIKE-NOTES.md) has the
-measurements and the Colibri/Rune gaps found (M0 to M3 sections).
+measurements and the Colibri/Rune gaps found (M0 to M4 sections).
 
 What works:
 
@@ -93,6 +93,39 @@ M3 adds a theme and a component kit (see `examples/gallery`, `rosas-kit/`):
 - `gui.component(kind, build)` is the way to write a component of your own: `build(e)` runs when the
   tree is resolved for a render, after the caller's `.key()` and options are known.
 
+M4 is the dogfood app, a Trello/Jira-like board in `apps/board` (screenshots in the plan's
+`screenshots/board_*.png`; the gaps it exposed are in SPIKE-NOTES.md, "M4 notes"):
+
+```sh
+cargo run -p rosas-run -- --size 1400x900 apps/board              # the board
+cargo run -p rosas-run -- --size 1400x900 apps/board --data ./my-boards   # another data folder
+```
+
+- **Board view**: columns (To do / In progress / Review / Done to start with; add, rename, move and
+  delete them from the column menu) side by side, scrolling sideways, each a column of cards that
+  scrolls. A card shows its title, issue key (`ROS-12`), label chips, checklist progress, due date
+  (red when overdue, amber within two days), comment count and assignee avatar.
+- **Drag and drop**: press a card and move; a copy follows the pointer, the card stays behind
+  dimmed, a placeholder shows where it will land, and the pointer near the edge of a column or the
+  board scrolls it. Drop to move it between columns or reorder it. (Off while a search hides cards.)
+- **Detail panel** (click a card, or Enter): title, status (= column), assignee, due date
+  (`YYYY-MM-DD`, checked), labels, multi-line description, checklist, comments, delete with a
+  confirm dialog. Edits apply as you type. With the panel open the arrow keys browse cards.
+- **List view** (the *List* tab): every card as a table row, sortable by key, title, status and due
+  date, through `gui.VirtualList`. The search box filters both views.
+- **Keys**: `n` new card (in the selected card's column; Enter adds, Esc closes), `/` search,
+  arrows move the selection, Enter opens, Esc closes the panel / composer / dialog, `ctrl-s` saves.
+- **Boards and data**: several boards (sidebar, `+`), one JSON file each; the sample board is made
+  on the first run. Saving is debounced (0.6 s after the last change, a coroutine) and atomic
+  (temporary file, then rename); `ctrl-s` saves at once. The light/dark choice and the last board
+  are remembered in `settings.json`.
+
+  The data folder is, first match: `--data DIR` after the program path, `ROSAS_BOARD_DATA`,
+  `$XDG_DATA_HOME/rosas-board` (`~/.local/share/rosas-board`), `%APPDATA%\rosas-board`,
+  `./rosas-board-data`. Boards go in `<data>/boards/<id>.json`, settings in `<data>/settings.json`.
+- `rosas-run` now passes what follows the program path to it as `os.args()`, and grants `fs` and
+  `os` (no network); `--script PATH` runs a program that opens no window.
+
 Layout of the repository:
 
 - `crates/rosas-embed`: `rune-embed` at the pinned Rune rev plus the events above.
@@ -101,11 +134,13 @@ Layout of the repository:
   (`send(json_line)`, `next_event() -> json`, `wake()`).
 - `rosas/`: the Colibri package (elements, styles, `View`, `Cx`, `Theme`, `Surface` = the diff, the app loop).
 - `rosas-kit/`: the component kit (a Colibri package that imports `rosas`).
+- `apps/board/`: the board app (M4): `model` (data, dates, JSON), `store` (files), `state` (what can be
+  done), `view_board`, `view_panel`, `view_list`, `view_chrome`, `widgets`, `app` (the root view and keys).
 - `examples/counter/`: the counter above. `examples/form/`: inputs, a submit button, shortcuts.
   `examples/gallery/`: every kit component with a light/dark switch.
 - `bench/tree/`: a 2,000-node view, full render and one-node re-render, for timing.
   `bench/list/`: a 10,000-item list, whole against `gui.VirtualList`.
-- `crates/rosas-run/tests/`: headless tests (`m3.rs`, `m2.rs`, `m1.rs`, `counter.rs`) and the small Colibri
+- `crates/rosas-run/tests/`: headless tests (`board.rs`, `m3.rs`, `m2.rs`, `m1.rs`, `counter.rs`) and the small Colibri
   programs they drive.
 
 ## Run it
@@ -122,6 +157,9 @@ cargo run -p rosas-run -- --headless examples/counter --texts --press add --pres
 
 # the component gallery (`--size` is the initial window size in points)
 cargo run -p rosas-run -- --size 1100x1040 examples/gallery
+
+# the board app (see above); its headless tests: tests/board.rs, 19 of them + a timing test
+cargo test -p rosas-run --test board
 
 # the test the CI runs on Linux and Windows
 cargo test --workspace

@@ -679,6 +679,21 @@ fn a_damaged_file_is_reported_and_a_stale_counter_is_repaired() {
     run.close().unwrap();
 }
 
+#[test]
+fn a_burst_of_events_is_rendered_once() {
+    // The app loop handles every event that is already queued before it renders (rosas_native's
+    // `try_next_event`), so six keystrokes that arrive together cost one render, not six.
+    let (mut run, _dir) = start("burst");
+    run.key("/").unwrap();
+    let before = run.commands().len();
+    run.type_burst("zzzzzz").unwrap();
+    let renders = run.commands().len() - before;
+    assert!(renders <= 2, "six queued keystrokes took {renders} renders");
+    assert_eq!(run.input_value("search").as_deref(), Some("zzzzzz"));
+    assert!(has_text(&run, "No matching cards"));
+    run.close().unwrap();
+}
+
 /// A board of `per_column` cards in each of four columns, written the way the app saves it.
 fn write_big_board(dir: &Path, per_column: usize) {
     let labels: Vec<Value> = ["bug", "feature", "design", "docs", "perf", "kit"]
