@@ -1,0 +1,27 @@
+// Prints (as text nodes) whether the themes' text/background pairs reach WCAG AA.
+import rosas as gui
+
+class V {}
+
+fn verdict(name: str, t: gui.Theme) -> str {
+    let bad = t.low_contrast()
+    return "{name}: {if bad.len() == 0 { "ok" } else { "low" }}"
+}
+
+impl gui.View for V {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let ugly = gui.Theme.light()
+        ugly.text_on_accent = "#ffffff"
+        ugly.accent = "#ffd43b"
+        return gui.col().children([
+            gui.text(verdict("light", gui.Theme.light())),
+            gui.text(verdict("dark", gui.Theme.dark())),
+            gui.text(verdict("pink", ugly)),
+            gui.text(verdict("pink fixed", gui.Theme.light().with_accent("#ffd43b"))),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("C", V {}).run()
+}

@@ -1,4 +1,4 @@
-// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M2 (input).
+// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M3 (component kit, theme).
 //
 //     import rosas as gui
 //
@@ -10,6 +10,10 @@
 //
 // M2 adds text inputs (controlled, with Rune's seq/ack protocol), focus, key actions with
 // keymaps, scroll commands, a virtual list, drag events and the clipboard.
+//
+// M3 adds the theme (`Theme`, `App.theme`, `cx.theme()`), components (`component`: elements whose
+// props are made when the tree is resolved, see `rosas-kit`), a top layer for popups
+// (`cx.overlay`), small named state for components (`cx.get_flag` ...) and `cx.after`.
 
 import json
 import rosas_native
@@ -1252,8 +1256,11 @@ fn register(e: El, s: Surface) {
     if !e.handlers {
         return
     }
+    // A disabled element does not answer presses (Rune still reports them).
     if let some(h) = e.press {
-        s.press[e.id] = h.run
+        if !e.is_disabled() {
+            s.press[e.id] = h.run
+        }
     }
     if let some(f) = e.hover {
         s.hover[e.id] = f

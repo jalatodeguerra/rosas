@@ -152,9 +152,10 @@ impl gui.El {
 // ---- text ----
 
 // Ordinary text in the theme's ink.
-pub fn text(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_md).color(cx.theme().text)
+pub fn text(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_md).color(cx.theme().text).wrap_text()
 
-pub fn muted(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_sm).color(cx.theme().text_muted)
+// Secondary text, smaller and greyer.
+pub fn muted(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_sm).color(cx.theme().text_muted).wrap_text()
 
 pub fn heading(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_xl).weight(600).color(cx.theme().text)
 
@@ -347,7 +348,7 @@ pub fn switch(cx: gui.Cx, label: str, on: bool, on_change: fn(bool)) -> gui.El {
             track_c = t.text_faint
         }
         if dis {
-            track_c = t.bg_disabled
+            track_c = t.surface_active
         }
         let thumb = gui.col().w(14.0).h(14.0).shrink(0.0).radius(7.0).fill(if dis { t.text_disabled } else { "#ffffff" })
         let rail = gui.row().w(34.0).h(20.0).shrink(0.0).radius(10.0).fill(track_c)
@@ -578,7 +579,7 @@ pub fn select(cx: gui.Cx, options: List[str], selected: int, on_change: fn(int))
         track_rect(cx, e, "r:{key}")
         let fg = if dis { t.text_disabled } else if valid { t.text } else { t.text_faint }
         e.child(gui.text(current).size(t.t_md).color(fg).grow(1.0).truncate())
-        e.child(gui.text("v").size(t.t_xs).weight(700).color(t.text_muted))
+        e.child(gui.text("▾").size(t.t_md).color(t.text_muted))
         let first = if valid { selected } else { 0 }
         let close = fn() {
             cx.put_flag(open_id, false)
@@ -617,7 +618,7 @@ pub fn menu(cx: gui.Cx, label: str, items: List[MenuItem]) -> gui.El {
     return gui.component("row", fn(e: gui.El) {
         let key = e.key_str()
         let open_id = "o:{key}"
-        style_button(cx, e, "{label}  v")
+        style_button(cx, e, "{label}  ▾")
         track_rect(cx, e, "r:{key}")
         let close = fn() {
             cx.put_flag(open_id, false)
@@ -627,12 +628,12 @@ pub fn menu(cx: gui.Cx, label: str, items: List[MenuItem]) -> gui.El {
             if cx.get_flag(open_id) {
                 close()
             } else {
-                cx.put_num("hi:{key}", -1.0)
-                cx.put_flag(open_id, true)
                 let mut j = 0
                 while j < items.len() && items[j].kind != "item" && items[j].kind != "danger" {
                     j += 1
                 }
+                cx.put_num("hi:{key}", float(j))
+                cx.put_flag(open_id, true)
                 cx.focus("{key}.opt{j}")
             }
         }))

@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use colibri_runtime::Vm;
-use rosas_embed::{HeadlessEmbed, HostCommand, NodeId, NodeKind};
+use rosas_embed::{ColorSpec, HeadlessEmbed, HostCommand, NodeId, NodeKind};
 use rune::{Env, Key, KeyEvent, Mods};
 
 use crate::native::{Backend, Counters, Incoming, Sent, Sink};
@@ -395,6 +395,16 @@ impl Headless {
     pub fn elapse(&mut self, seconds: f64) -> Result<(), String> {
         self.advance(seconds)?;
         self.settle()
+    }
+
+    /// The fill colour (`#rrggbb[aa]`) of the node with this key.
+    pub fn fill(&self, key: &str) -> Option<String> {
+        let id = self.node_by_key(key)?;
+        let embed = self.embed.borrow();
+        match embed.store().props_of(id)?.fill.clone()? {
+            ColorSpec::Hex(s) => Some(s),
+            other => Some(format!("{other:?}")),
+        }
     }
 
     /// Whether the retained tree has a node with this key.

@@ -1,6 +1,6 @@
 // Every component of the kit in one window, with a light/dark switch.
 //
-//     cargo run -p rosas-run -- --size 1100x900 examples/gallery
+//     cargo run -p rosas-run -- --size 1100x1040 examples/gallery
 //
 // Esc closes the menu, the select and the dialog; Up/Down move in the select, the menu and the
 // list; Left/Right in the tab bar.
