@@ -1,0 +1,43 @@
+// Child views: a parent with two counters, each its own view with its own render.
+import rosas as gui
+
+class Counter {
+    name: str
+    count: int = 0
+    renders: int = 0
+}
+
+impl gui.View for Counter {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        self.renders += 1
+        return gui.row().gap(8).children([
+            gui.text("{self.name}: {self.count}").key("{self.name}-text"),
+            gui.button("+").key("{self.name}-inc").on_press(cx.handler(self, fn(c: Counter) {
+                c.count += 1
+            })),
+        ])
+    }
+}
+
+class Page {
+    a: Counter = Counter { name: "a" }
+    b: Counter = Counter { name: "b" }
+    title: str = "Page"
+}
+
+impl gui.View for Page {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        return gui.col().gap(8).children([
+            gui.text(self.title).key("title"),
+            gui.view(self.a).key("a"),
+            cx.child(self.b).key("b"),
+            gui.button("rename").key("rename").on_press(cx.handler(self, fn(p: Page) {
+                p.title = "Renamed"
+            })),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Tabs", Page {}).run()
+}

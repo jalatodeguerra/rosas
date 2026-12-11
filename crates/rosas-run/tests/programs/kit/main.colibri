@@ -1,0 +1,37 @@
+// One of everything the kit has, so that Rune validates every property name and value.
+import rosas as gui
+
+class Kit {
+    on: bool = false
+}
+
+impl gui.View for Kit {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let fill = if self.on { "#224488" } else { "#2a2a32" }
+        return gui.col().gap(8).pad(12).align("start").justify("between").children([
+            gui.row().gap(4).wrap().align("center").children([
+                gui.text("styled").size(18).weight(700).color("#ff8800").italic().text_align("center"),
+                gui.text("mono").mono().line_height(20).truncate().max_lines(1).wrap_text(),
+                gui.spacer().grow(1).shrink(0).min_w(4).max_w(100),
+            ]),
+            gui.stack().w(200).h(100).fill(fill).radius(8).border(2, "#ffffff").opacity(0.9).key("box").children([
+                gui.text("corner").absolute(8, 8),
+                gui.text("other").absolute(80, 40),
+            ]),
+            gui.scroll().h(120).min_h(60).max_h(300).w_full().key("scroller").children([
+                gui.text("one").pt(1).pr(2).pb(3).pl(4).mt(1).mr(2).mb(3).ml(4),
+                gui.text("two").px(2).py(2),
+            ]),
+            gui.row().w_frac(0.5).h_fit().children([gui.text("half")]),
+            gui.row().w_fit().h_frac(0.1).children([gui.text("fit")]),
+            gui.button("toggle").key("toggle").cursor("pointer").label("Toggle").test_id("toggle").on_press(
+                cx.handler(self, fn(k: Kit) { k.on = !k.on })
+            ).on_hover(cx.hover_handler(self, fn(k: Kit, h: bool) {})),
+            gui.button("off").key("off").disabled(),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Kit", Kit {}).run()
+}

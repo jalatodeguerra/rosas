@@ -1,12 +1,73 @@
-//! The host module `rosas_native`: the whole Colibri-to-Rune surface of the M0 spike.
+//! The host module `rosas_native`: the whole Colibri-to-Rune surface.
+//!
+//! * `send(line)`: one NDJSON `HostCommand` for Rune.
+//! * `next_event() -> str`: JSON of the next event; waits through `Ctx::run_async`.
+//! * `wake()`: pushes a synthetic `{"type":"wake"}` event into the same channel, so a coroutine
+//!   that changed state can end the app loop's wait without a UI event.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use colibri_runtime::{Ctx, Error, Vm};
-use rune_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed};
+use rune_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed, HostCommand, TreeOp};
+
+/// What the event channel carries: a Rune event, or a wake-up from `rosas_native.wake()`.
+#[derive(Debug)]
+pub enum Incoming {
+    Rune(EmbedEvent),
+    Wake,
+}
+
+/// One command the program sent, as the headless backend saw it (for tests).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    /// `replace_tree`, `patch`, ...
+    pub cmd: String,
+    /// For a `patch`: the kind of each op, in order (`create`, `set_text`, `remove`, ...).
+    pub ops: Vec<&'static str>,
+}
+
+fn op_name(op: &TreeOp) -> &'static str {
+    match op {
+        TreeOp::Clear => "clear",
+        TreeOp::SetRoot { .. } => "set_root",
+        TreeOp::Create { .. } => "create",
+        TreeOp::SetKey { .. } => "set_key",
+        TreeOp::SetProps { .. } => "set_props",
+        TreeOp::PatchProps { .. } => "patch_props",
+        TreeOp::SetText { .. } => "set_text",
+        TreeOp::SetValue { .. } => "set_value",
+        TreeOp::SetChildren { .. } => "set_children",
+        TreeOp::InsertChild { .. } => "insert_child",
+        TreeOp::RemoveChild { .. } => "remove_child",
+        TreeOp::MoveChild { .. } => "move_child",
+        TreeOp::Remove { .. } => "remove",
+        TreeOp::WantRects { .. } => "want_rects",
+        TreeOp::Focus { .. } => "focus",
+        TreeOp::Blur => "blur",
+        TreeOp::ScrollTo { .. } => "scroll_to",
+        TreeOp::ScrollIntoView { .. } => "scroll_into_view",
+    }
+}
+
+fn summarize(cmd: &HostCommand) -> Sent {
+    match cmd {
+        HostCommand::ReplaceTree { .. } => Sent {
+            cmd: "replace_tree".into(),
+            ops: Vec::new(),
+        },
+        HostCommand::Patch { ops } => Sent {
+            cmd: "patch".into(),
+            ops: ops.iter().map(op_name).collect(),
+        },
+        _ => Sent {
+            cmd: "other".into(),
+            ops: Vec::new(),
+        },
+    }
+}
 
 /// Where `send` goes.
 pub enum Sink {
@@ -19,32 +80,44 @@ pub enum Sink {
 /// Everything `rosas_native`'s functions share.
 pub struct Backend {
     pub sink: Sink,
-    /// Events from Rune. The receiver is behind a mutex because the wait runs on a pool thread.
-    pub events: Arc<Mutex<Receiver<EmbedEvent>>>,
+    /// Events from Rune, and wake-ups. The receiver is behind a mutex because the wait runs on a
+    /// pool thread.
+    pub events: Arc<Mutex<Receiver<Incoming>>>,
+    /// The sending side of `events`, for `wake()`.
+    wake: Sender<Incoming>,
     /// How many `send` calls succeeded (the headless driver waits on this).
     pub sent: Rc<Cell<usize>>,
+    /// What the headless sink received, in order (empty for a window).
+    pub log: Rc<RefCell<Vec<Sent>>>,
     closed: Rc<Cell<bool>>,
 }
 
 impl Backend {
-    pub fn new(sink: Sink, events: Receiver<EmbedEvent>) -> Backend {
+    /// `events` and `tx` are the two ends of one channel; Rune's `set_on_event` callback sends
+    /// `Incoming::Rune` into it.
+    pub fn new(sink: Sink, events: Receiver<Incoming>, tx: Sender<Incoming>) -> Backend {
         Backend {
             sink,
             events: Arc::new(Mutex::new(events)),
+            wake: tx,
             sent: Rc::new(Cell::new(0)),
+            log: Rc::new(RefCell::new(Vec::new())),
             closed: Rc::new(Cell::new(false)),
         }
     }
 }
 
 const UNMOUNTED: &str = r#"{"type":"unmounted"}"#;
+const WAKE: &str = r#"{"type":"wake"}"#;
 
 /// Registers `rosas_native` into `vm`. Must happen before a program is loaded.
 pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
     let Backend {
         sink,
         events,
+        wake,
         sent,
+        log,
         closed,
     } = backend;
     let mut module = vm.module("rosas_native");
@@ -53,9 +126,12 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
     module.register_fn("send", move |line: String| -> Result<(), String> {
         let result = match &sink {
             Sink::Window(handle) => rune_embed::dispatch_ndjson_line(handle, &line).map(|_| ()),
-            Sink::Headless(embed) => rune_embed::parse_command_json(line.trim())
-                .and_then(|cmd| embed.borrow_mut().dispatch(cmd))
-                .map(|_| ()),
+            Sink::Headless(embed) => rune_embed::parse_command_json(line.trim()).and_then(|cmd| {
+                let summary = summarize(&cmd);
+                embed.borrow_mut().dispatch(cmd)?;
+                log.borrow_mut().push(summary);
+                Ok(())
+            }),
         };
         result.map_err(|e| e.to_string())?;
         sent_count.set(sent_count.get() + 1);
@@ -71,13 +147,19 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         let event =
             ctx.run_async(move || events.lock().unwrap_or_else(|p| p.into_inner()).recv().ok());
         match event {
-            Some(EmbedEvent::Unmounted) | None => {
+            Some(Incoming::Rune(EmbedEvent::Unmounted)) | None => {
                 closed.set(true);
                 UNMOUNTED.to_string()
             }
-            Some(event) => rune_embed::encode_event_json(&event)
+            Some(Incoming::Wake) => WAKE.to_string(),
+            Some(Incoming::Rune(event)) => rune_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
         }
+    })?;
+
+    module.register_fn("wake", move || {
+        // A closed channel means the program is ending; nobody is left to wake.
+        let _ = wake.send(Incoming::Wake);
     })?;
     Ok(())
 }

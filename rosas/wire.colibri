@@ -1,36 +1,320 @@
-// The wire format of Rune's embedding protocol (rune-embed's `TreeSpec`, `NodeProps` and
-// `EmbedEvent`), as plain Colibri structs that `json.encode` / `json.decode` turn into the exact
-// JSON Rune reads. Internal to the package: nothing here is part of the public API.
+// The wire format of Rune's embedding protocol (rune-embed's `TreeSpec`, `NodeProps`, `TreeOp`
+// and `EmbedEvent`), as plain Colibri structs that `json.encode` / `json.decode` turn into the
+// exact JSON Rune reads. Internal to the package: nothing here is part of the public API.
 //
-// Optional fields carry `@skip_none`, so an unset property is absent from the JSON and Rune's
-// serde defaults apply.
+// Every field of `Props` is optional and carries `@skip_none`, so an unset property is absent from
+// the JSON (Rune's serde defaults apply) and a set one costs bytes. Flags are `bool?`, set to
+// `some(true)` only when on. Enum-like properties (`align_items`, `scroll`, ...) are strings in
+// Rune's snake_case spelling.
 
 import json
 
 pub struct Props {
     @skip_none w: float? = none
     @skip_none h: float? = none
-    w_full: bool = false
-    h_full: bool = false
+    @skip_none w_full: bool? = none
+    @skip_none h_full: bool? = none
+    @skip_none w_fit: bool? = none
+    @skip_none h_fit: bool? = none
+    @skip_none w_frac: float? = none
+    @skip_none h_frac: float? = none
+    @skip_none min_w: float? = none
+    @skip_none max_w: float? = none
+    @skip_none min_h: float? = none
+    @skip_none max_h: float? = none
     @skip_none grow: float? = none
+    @skip_none shrink: float? = none
     @skip_none pad: float? = none
     @skip_none px: float? = none
     @skip_none py: float? = none
+    @skip_none pt: float? = none
+    @skip_none pr: float? = none
+    @skip_none pb: float? = none
+    @skip_none pl: float? = none
+    @skip_none mt: float? = none
+    @skip_none mr: float? = none
+    @skip_none mb: float? = none
+    @skip_none ml: float? = none
     @skip_none gap: float? = none
+    @skip_none flex_wrap: bool? = none
     @skip_none align_items: str? = none
     @skip_none justify: str? = none
+    @skip_none absolute: List[float]? = none
     @skip_none fill: str? = none
     @skip_none radius: float? = none
     @skip_none border_width: float? = none
     @skip_none border_color: str? = none
+    @skip_none opacity: float? = none
     @skip_none cursor: str? = none
+    @skip_none scroll: str? = none
     @skip_none text: str? = none
     @skip_none font_size: float? = none
     @skip_none font_weight: float? = none
+    @skip_none line_height: float? = none
+    @skip_none mono: bool? = none
+    @skip_none italic: bool? = none
     @skip_none color: str? = none
+    @skip_none text_align: str? = none
+    @skip_none wrap_text: bool? = none
+    @skip_none truncate: bool? = none
+    @skip_none max_lines: int? = none
+    @skip_none on_press: bool? = none
+    @skip_none on_hover: bool? = none
+    @skip_none disabled: bool? = none
     @skip_none label: str? = none
     @skip_none role: str? = none
-    on_press: bool = false
+    @skip_none test_id: str? = none
+}
+
+// One property a builder set, in the order it was set. An element holds a list of these
+// (cheap to build and to compare); `to_props` folds the list into `Props` when it is encoded.
+pub enum Prop {
+    W(float)
+    H(float)
+    WFull
+    HFull
+    WFit
+    HFit
+    WFrac(float)
+    HFrac(float)
+    MinW(float)
+    MaxW(float)
+    MinH(float)
+    MaxH(float)
+    Grow(float)
+    Shrink(float)
+    Pad(float)
+    Px(float)
+    Py(float)
+    Pt(float)
+    Pr(float)
+    Pb(float)
+    Pl(float)
+    Mt(float)
+    Mr(float)
+    Mb(float)
+    Ml(float)
+    Gap(float)
+    FlexWrap
+    AlignItems(str)
+    Justify(str)
+    Absolute(float, float)
+    Fill(str)
+    Radius(float)
+    BorderWidth(float)
+    BorderColor(str)
+    Opacity(float)
+    Cursor(str)
+    Scroll(str)
+    Text(str)
+    FontSize(float)
+    FontWeight(float)
+    LineHeight(float)
+    Mono
+    Italic
+    Color(str)
+    TextAlign(str)
+    WrapText
+    Truncate
+    MaxLines(int)
+    OnPress
+    OnHover
+    Disabled
+    Label(str)
+    Role(str)
+    TestId(str)
+}
+
+pub fn to_props(st: List[Prop]) -> Props {
+    let mut p = Props {}
+    for s in st {
+        match s {
+            W(v) => {
+                p.w = some(v)
+            }
+            H(v) => {
+                p.h = some(v)
+            }
+            WFull => {
+                p.w_full = some(true)
+            }
+            HFull => {
+                p.h_full = some(true)
+            }
+            WFit => {
+                p.w_fit = some(true)
+            }
+            HFit => {
+                p.h_fit = some(true)
+            }
+            WFrac(v) => {
+                p.w_frac = some(v)
+            }
+            HFrac(v) => {
+                p.h_frac = some(v)
+            }
+            MinW(v) => {
+                p.min_w = some(v)
+            }
+            MaxW(v) => {
+                p.max_w = some(v)
+            }
+            MinH(v) => {
+                p.min_h = some(v)
+            }
+            MaxH(v) => {
+                p.max_h = some(v)
+            }
+            Grow(v) => {
+                p.grow = some(v)
+            }
+            Shrink(v) => {
+                p.shrink = some(v)
+            }
+            Pad(v) => {
+                p.pad = some(v)
+            }
+            Px(v) => {
+                p.px = some(v)
+            }
+            Py(v) => {
+                p.py = some(v)
+            }
+            Pt(v) => {
+                p.pt = some(v)
+            }
+            Pr(v) => {
+                p.pr = some(v)
+            }
+            Pb(v) => {
+                p.pb = some(v)
+            }
+            Pl(v) => {
+                p.pl = some(v)
+            }
+            Mt(v) => {
+                p.mt = some(v)
+            }
+            Mr(v) => {
+                p.mr = some(v)
+            }
+            Mb(v) => {
+                p.mb = some(v)
+            }
+            Ml(v) => {
+                p.ml = some(v)
+            }
+            Gap(v) => {
+                p.gap = some(v)
+            }
+            FlexWrap => {
+                p.flex_wrap = some(true)
+            }
+            AlignItems(v) => {
+                p.align_items = some(v)
+            }
+            Justify(v) => {
+                p.justify = some(v)
+            }
+            Absolute(x, y) => {
+                p.absolute = some([x, y])
+            }
+            Fill(v) => {
+                p.fill = some(v)
+            }
+            Radius(v) => {
+                p.radius = some(v)
+            }
+            BorderWidth(v) => {
+                p.border_width = some(v)
+            }
+            BorderColor(v) => {
+                p.border_color = some(v)
+            }
+            Opacity(v) => {
+                p.opacity = some(v)
+            }
+            Cursor(v) => {
+                p.cursor = some(v)
+            }
+            Scroll(v) => {
+                p.scroll = some(v)
+            }
+            Text(v) => {
+                p.text = some(v)
+            }
+            FontSize(v) => {
+                p.font_size = some(v)
+            }
+            FontWeight(v) => {
+                p.font_weight = some(v)
+            }
+            LineHeight(v) => {
+                p.line_height = some(v)
+            }
+            Mono => {
+                p.mono = some(true)
+            }
+            Italic => {
+                p.italic = some(true)
+            }
+            Color(v) => {
+                p.color = some(v)
+            }
+            TextAlign(v) => {
+                p.text_align = some(v)
+            }
+            WrapText => {
+                p.wrap_text = some(true)
+            }
+            Truncate => {
+                p.truncate = some(true)
+            }
+            MaxLines(v) => {
+                p.max_lines = some(v)
+            }
+            OnPress => {
+                p.on_press = some(true)
+            }
+            OnHover => {
+                p.on_hover = some(true)
+            }
+            Disabled => {
+                p.disabled = some(true)
+            }
+            Label(v) => {
+                p.label = some(v)
+            }
+            Role(v) => {
+                p.role = some(v)
+            }
+            TestId(v) => {
+                p.test_id = some(v)
+            }
+        }
+    }
+    return p
+}
+
+pub fn both_text(a: Prop, b: Prop) -> bool {
+    return match a {
+        Text(_) => match b {
+            Text(_) => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+// The text a `text` element shows (the last `Text` entry wins, as when the props are folded).
+pub fn text_of(st: List[Prop]) -> str {
+    let mut t = ""
+    for s in st {
+        if let Text(v) = s {
+            t = v
+        }
+    }
+    return t
 }
 
 pub struct Node {
@@ -41,22 +325,121 @@ pub struct Node {
     pub children: List[Node] = []
 }
 
-// One NDJSON line for `rosas_native.send`.
+// ---- commands: one NDJSON line each, for `rosas_native.send` ----
+
 pub struct ReplaceTree {
     pub cmd: str
     pub tree: Node
 }
 
-// What `rosas_native.next_event` returns. Only the fields the library reads; the others in
-// Rune's `EmbedEvent` (`id`, `value`, `seq`, ...) are ignored by the decoder.
-pub struct Event {
-    @rename("type") pub kind: str
-    @skip_none pub key: str? = none
-    @skip_none pub message: str? = none
-}
-
 pub fn tree_line(root: Node) -> str {
     return json.encode(ReplaceTree { cmd: "replace_tree", tree: root }).expect("a tree encodes")
+}
+
+// ---- patch operations (rune-embed's `TreeOp`), each encoded to its own JSON text ----
+
+struct OpCreate {
+    op: str
+    id: int
+    kind: str
+    @skip_none key: str? = none
+    props: Props
+}
+
+struct OpSetProps {
+    op: str
+    id: int
+    props: Props
+}
+
+struct OpSetText {
+    op: str
+    id: int
+    text: str
+}
+
+// `key: none` is written as `null`, which clears the key.
+struct OpSetKey {
+    op: str
+    id: int
+    key: str?
+}
+
+struct OpInsertChild {
+    op: str
+    parent: int
+    child: int
+    @skip_none index: int? = none
+}
+
+struct OpSetChildren {
+    op: str
+    parent: int
+    children: List[int]
+}
+
+struct OpRemove {
+    op: str
+    id: int
+    recursive: bool
+}
+
+fn enc[T](v: T) -> str => json.encode(v).expect("an op encodes")
+
+pub fn op_create(n: Node) -> str {
+    return enc(OpCreate { op: "create", id: n.id, kind: n.kind, key: n.key, props: n.props })
+}
+
+pub fn op_set_props(id: int, props: Props) -> str {
+    return enc(OpSetProps { op: "set_props", id: id, props: props })
+}
+
+pub fn op_set_text(id: int, text: str) -> str {
+    return enc(OpSetText { op: "set_text", id: id, text: text })
+}
+
+pub fn op_set_key(id: int, key: str?) -> str {
+    return enc(OpSetKey { op: "set_key", id: id, key: key })
+}
+
+pub fn op_insert_child(parent: int, child: int, index: int) -> str {
+    return enc(OpInsertChild { op: "insert_child", parent: parent, child: child, index: some(index) })
+}
+
+pub fn op_set_children(parent: int, children: List[int]) -> str {
+    return enc(OpSetChildren { op: "set_children", parent: parent, children: children })
+}
+
+pub fn op_remove(id: int) -> str {
+    return enc(OpRemove { op: "remove", id: id, recursive: true })
+}
+
+// One `patch` command: all ops of a render in a single line (applied in order, one frame).
+pub fn patch_line(ops: List[str]) -> str {
+    let b = StrBuilder()
+    b.push(r#"{"cmd":"patch","ops":["#)
+    let mut first = true
+    for o in ops {
+        if !first {
+            b.push(",")
+        }
+        first = false
+        b.push(o)
+    }
+    b.push("]}}")
+    return b.to_str()
+}
+
+// ---- events: what `rosas_native.next_event` returns ----
+
+// Only the fields the library reads; the others in Rune's `EmbedEvent` are ignored by the
+// decoder. `kind` is Rune's `type` (`press`, `hover`, `unmounted`, `error`, ...) or `wake`.
+pub struct Event {
+    @rename("type") pub kind: str
+    @skip_none pub id: int? = none
+    @skip_none pub key: str? = none
+    @skip_none pub hovered: bool? = none
+    @skip_none pub message: str? = none
 }
 
 pub fn parse_event(line: str) -> Event? {

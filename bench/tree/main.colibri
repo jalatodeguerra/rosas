@@ -1,10 +1,10 @@
-// Builds and encodes a tree of about 2,000 nodes, as a view that rebuilds every frame would.
+// Times a view of about 2,000 nodes: a full render, and the re-render in which one node changed.
 //
 //     rosas-run --headless bench/tree
 //
-// Prints, per iteration (mean of the timed runs): building the `El` tree, encoding it
-// (`El` -> wire structs -> JSON text), and sending it to Rune's headless runtime (JSON parse +
-// tree validation + retained store, no layout or painting).
+// Per iteration (mean of the timed runs): building the `El` tree, `Surface.update` (the diff
+// against the previous tree, and the encoding of what changed to JSON), and sending the line to
+// Rune's headless runtime (JSON parse + tree validation + retained store, no layout or painting).
 
 import rosas as gui
 import rosas_native
@@ -12,7 +12,7 @@ import time
 
 const ROWS = 110
 const WARMUP = 3
-const RUNS = 20
+const RUNS = 50
 
 fn cell(i: int, j: int) -> gui.El {
     return gui.col().gap(2).pad(4).fill("#2a2a32").radius(4).children([
@@ -20,8 +20,8 @@ fn cell(i: int, j: int) -> gui.El {
     ])
 }
 
-fn make_row(i: int) -> gui.El {
-    let r = gui.row().gap(8).align("center").children([gui.text("row {i}").weight(600)])
+fn make_row(i: int, label: str) -> gui.El {
+    let r = gui.row().gap(8).align("center").children([gui.text(label).weight(600)])
     for j in 0..6 {
         r.child(cell(i, j))
     }
@@ -30,32 +30,43 @@ fn make_row(i: int) -> gui.El {
     return r
 }
 
-fn build() -> gui.El {
+// Row 55's label carries `n`: the one node that differs from one render to the next.
+fn build(n: int) -> gui.El {
     let root = gui.col().gap(4).pad(8)
     for i in 0..ROWS {
-        root.child(make_row(i))
+        let label = if i == 55 { "row {i} #{n}" } else { "row {i}" }
+        root.child(make_row(i, label))
     }
     return root
 }
 
 fn ms(seconds: float) -> str => "{seconds * 1000.0:.2} ms"
 
+fn send(line: str) -> bool {
+    rosas_native.send(line) or |e| {
+        print("send failed: {e}")
+        return false
+    }
+    return true
+}
+
 fn main() {
-    let nodes = gui.node_count(build())
+    let nodes = gui.node_count(build(0))
     print("nodes: {nodes}")
 
+    // A full render: a new `Surface` each time, so the line is a `replace_tree`.
     let mut t_build = 0.0
     let mut t_encode = 0.0
     let mut t_send = 0.0
     let mut bytes = 0
     for run in 0..(WARMUP + RUNS) {
+        let surface = gui.Surface.new()
         let t0 = time.now()
-        let tree = build()
+        let tree = build(run)
         let t1 = time.now()
-        let line = gui.encode_tree(tree)
+        let line = surface.update(tree).expect("a line")
         let t2 = time.now()
-        rosas_native.send(line) or |e| {
-            print("send failed: {e}")
+        if !send(line) {
             return
         }
         let t3 = time.now()
@@ -67,9 +78,43 @@ fn main() {
         bytes = line.len()
     }
     let n = float(RUNS)
-    print("json bytes: {bytes}")
-    print("build El tree:        {ms(t_build / n)}")
-    print("encode to JSON:       {ms(t_encode / n)}   (wire structs + json.encode)")
-    print("Rune replace_tree:    {ms(t_send / n)}   (parse + validate + store; headless)")
-    print("build + encode:       {ms((t_build + t_encode) / n)} per frame")
+    print("")
+    print("full render (replace_tree), {bytes} json bytes")
+    print("  build El tree:      {ms(t_build / n)}")
+    print("  encode to JSON:     {ms(t_encode / n)}   (assign ids + wire structs + json.encode)")
+    print("  Rune replace_tree:  {ms(t_send / n)}   (parse + validate + store; headless)")
+    print("  build + encode:     {ms((t_build + t_encode) / n)}")
+
+    // The re-render in which one node of {nodes} changed: build everything again, diff against
+    // the previous tree, encode the patch.
+    let surface = gui.Surface.new()
+    if !send(surface.update(build(0)).expect("a line")) {
+        return
+    }
+    t_build = 0.0
+    t_encode = 0.0
+    t_send = 0.0
+    for run in 1..(WARMUP + RUNS + 1) {
+        let t0 = time.now()
+        let tree = build(run)
+        let t1 = time.now()
+        let line = surface.update(tree).expect("a patch")
+        let t2 = time.now()
+        if !send(line) {
+            return
+        }
+        let t3 = time.now()
+        if run > WARMUP {
+            t_build += t1 - t0
+            t_encode += t2 - t1
+            t_send += t3 - t2
+        }
+        bytes = line.len()
+    }
+    print("")
+    print("re-render, 1 node changed (patch), {bytes} json bytes")
+    print("  build El tree:      {ms(t_build / n)}")
+    print("  diff + encode:      {ms(t_encode / n)}")
+    print("  Rune patch:         {ms(t_send / n)}")
+    print("  build + diff + encode: {ms((t_build + t_encode) / n)}   (Colibri side per frame)")
 }
