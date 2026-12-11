@@ -15,7 +15,7 @@ pub fn card_el(cx: gui.Cx, c: state.Ctl, card: model.Card, ghost: bool) -> gui.E
     let b = c.board()
     let id = card.id
     let key = "card-{id}"
-    let hov = cx.get_flag("h:{key}")
+    let hov = c.hover == id && !ghost
     let selected = c.sel == id && !ghost
     let open = c.open_id == id && !ghost
     let dragging = c.drag.active && c.drag.card == id && !ghost
@@ -69,7 +69,13 @@ pub fn card_el(cx: gui.Cx, c: state.Ctl, card: model.Card, ghost: bool) -> gui.E
         return el
     }
     el.on_hover(fn(h: bool) {
-        cx.set_flag("h:{key}", h)
+        if h && c.hover != id {
+            c.hover = id
+            cx.notify()
+        } else if !h && c.hover == id {
+            c.hover = 0
+            cx.notify()
+        }
     })
     el.on_press(widgets.run(cx, fn() {
         c.open_card(id)
@@ -87,10 +93,39 @@ pub fn card_el(cx: gui.Cx, c: state.Ctl, card: model.Card, ghost: bool) -> gui.E
     return el
 }
 
+// A card that is built again only when what it shows changed: the board's data (`rev`), the
+// card's hover, selection, open and drag state, whether it can be dragged (no search), the
+// theme, and the date (due-date colours). While the pointer drags another card, or the
+// placeholder moves, the other cards are the same objects as before and the diff skips them.
+fn card_memo(cx: gui.Cx, c: state.Ctl, card: model.Card, base: str) -> gui.El {
+    let id = card.id
+    let mut deps = base
+    if id == c.hover || id == c.sel || id == c.open_id || id == c.drag.card {
+        deps = "{base}|{c.hover == id}|{c.sel == id}|{c.open_id == id}|{c.drag.active && c.drag.card == id}"
+    }
+    return gui.memo("card-{id}", deps, fn() -> gui.El {
+        return card_el(cx, c, card, false)
+    })
+}
+
 fn placeholder(cx: gui.Cx, c: state.Ctl) -> gui.El {
     let t = cx.theme()
     return gui.col().key("drop-placeholder").h(c.drag.h).shrink(0.0).radius(8.0).fill(t.accent_soft)
         .border(1.0, t.accent)
+}
+
+// A column that is built again only when its cards, the drag over it, or the card under the
+// pointer / selected / open in it changed. Hover on its buttons is tracked by the memo itself.
+fn column_memo(cx: gui.Cx, c: state.Ctl, ci: int, near: str) -> gui.El {
+    let b = c.board()
+    let dr = c.drag
+    let mut deps = "{b.id}|{c.rev}|{c.search}|{model.today()}|{b.columns.len()}|{ci}|{c.composer == ci}|{near}"
+    if dr.active && (dr.col == ci || dr.from_col == ci) {
+        deps = "{deps}|{dr.col}|{dr.from_col}|{dr.at}|{dr.card}|{dr.h}"
+    }
+    return gui.memo("col-{b.columns[ci].id}", deps, fn() -> gui.El {
+        return column_el(cx, c, ci)
+    })
 }
 
 fn column_el(cx: gui.Cx, c: state.Ctl, ci: int) -> gui.El {
@@ -155,18 +190,20 @@ fn column_el(cx: gui.Cx, c: state.Ctl, ci: int) -> gui.El {
         }
     }
     let show_ph = placing && !(dr.col == dr.from_col && dr.at == home)
+    let searching = c.search.trim() != ""
+    let base = "{b.id}|{c.rev}|{searching}|{model.today()}"
     for card in col.cards {
-        if !c.shown(card) {
+        if searching && !c.shown(card) {
             continue
         }
         if dr.active && card.id == dr.card {
-            list.child(card_el(cx, c, card, false))
+            list.child(card_memo(cx, c, card, base))
             continue
         }
         if show_ph && n == dr.at {
             list.child(placeholder(cx, c))
         }
-        list.child(card_el(cx, c, card, false))
+        list.child(card_memo(cx, c, card, base))
         n += 1
     }
     if show_ph && n <= dr.at {
@@ -225,6 +262,16 @@ fn column_el(cx: gui.Cx, c: state.Ctl, ci: int) -> gui.El {
     return el
 }
 
+fn col_of(c: state.Ctl, id: int) -> int {
+    if id == 0 {
+        return -1
+    }
+    if let some(s) = c.board().find(id) {
+        return s.col
+    }
+    return -1
+}
+
 pub fn board_view(cx: gui.Cx, c: state.Ctl) -> gui.El {
     let b = c.board()
     let row = gui.row().key("board").grow(1.0).shrink(1.0).min_w(0.0).scroll("horizontal").gap(12.0).pad(20.0).align("stretch")
@@ -234,8 +281,14 @@ pub fn board_view(cx: gui.Cx, c: state.Ctl) -> gui.El {
     row.on_layout(fn(r: gui.Rect) {
         c.anchors["board"] = r
     })
+    // Which column holds the card under the pointer, the selected one and the open one: those
+    // columns are built again when that changes.
+    let hov_col = col_of(c, c.hover)
+    let sel_col = col_of(c, c.sel)
+    let open_col = col_of(c, c.open_id)
     for ci in 0..b.columns.len() {
-        row.child(column_el(cx, c, ci))
+        let near = "{if hov_col == ci { c.hover } else { 0 }}.{if sel_col == ci { c.sel } else { 0 }}.{if open_col == ci { c.open_id } else { 0 }}"
+        row.child(column_memo(cx, c, ci, near))
     }
     // "+ Add column" at the end of the row.
     let t = cx.theme()

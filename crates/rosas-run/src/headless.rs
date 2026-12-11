@@ -25,6 +25,9 @@ pub struct Headless {
     log: Rc<RefCell<Vec<Sent>>>,
     counters: Arc<Counters>,
     done: bool,
+    /// Time spent in Rune's frames (layout, motion) run by `settle`, and how many.
+    frame_time: Duration,
+    frames: u32,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -72,6 +75,8 @@ impl Headless {
             log,
             counters,
             done: false,
+            frame_time: Duration::ZERO,
+            frames: 0,
         })
     }
 
@@ -89,6 +94,12 @@ impl Headless {
     /// Forgets the commands recorded so far (so a test can look at what one step sent).
     pub fn clear_commands(&self) {
         self.log.borrow_mut().clear();
+    }
+
+    /// How many Rune frames `settle` has run, and the time they took (for timing tests: Rune's
+    /// share of an interaction, as against the program's).
+    pub fn rune_frames(&self) -> (u32, Duration) {
+        (self.frames, self.frame_time)
     }
 
     /// One scheduler step. Returns `true` once the program has ended.
@@ -121,7 +132,9 @@ impl Headless {
             if start.elapsed() > TIMEOUT {
                 return Err(format!("timed out waiting for {what}"));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            // The program's waits run on pool threads: give them the processor (a short sleep,
+            // not a spin: tests run in parallel on few cores).
+            std::thread::sleep(Duration::from_micros(50));
         }
         Ok(())
     }
@@ -229,7 +242,10 @@ impl Headless {
         loop {
             let before = (self.sent(), self.counters.incoming.load(Ordering::SeqCst));
             // A 60 Hz frame: Rune hands a paste to the focused field a frame after the key.
+            let t = Instant::now();
             self.embed.borrow_mut().frame(1.0 / 60.0);
+            self.frame_time += t.elapsed();
+            self.frames += 1;
             self.until("the program to handle its events", |h| {
                 h.counters.caught_up()
             })?;

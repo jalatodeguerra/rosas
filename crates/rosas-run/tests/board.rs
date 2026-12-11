@@ -282,6 +282,44 @@ fn a_drag_shows_a_placeholder_and_a_drop_outside_a_column_changes_nothing() {
 }
 
 #[test]
+fn a_hover_and_a_drag_frame_patch_only_what_changed() {
+    let (mut run, _dir) = start("reuse");
+    let all = run.node_count();
+    // Hovering a card changes that card's border: one `set_props`. The other 13 cards and the
+    // columns are the same objects as in the last render and the diff does not look at them.
+    run.clear_commands();
+    run.hover("card-3").unwrap();
+    let cmds = run.commands();
+    assert_eq!(cmds.len(), 1, "{cmds:?}");
+    assert_eq!(cmds[0].ops, ["set_props"]);
+
+    // Press a card and move: the card dims (`set_props`), the ghost is created in the top layer
+    // and a placeholder in the target column.
+    let (x0, y0) = centre(&mut run, "card-2");
+    run.pointer_down(x0, y0).unwrap();
+    run.clear_commands();
+    run.pointer_move(x0 + 14.0, y0 + 10.0).unwrap();
+    assert!(run.has("ghost"));
+    let ops: Vec<&str> = run.commands().iter().flat_map(|c| c.ops.clone()).collect();
+    assert!(
+        ops.len() < 40,
+        "a drag start is a small patch, not the board: {ops:?} (of {all} nodes)"
+    );
+
+    // Further moves inside the same place: the ghost follows (`set_props`), nothing else.
+    run.clear_commands();
+    run.pointer_move(x0 + 20.0, y0 + 14.0).unwrap();
+    run.pointer_move(x0 + 26.0, y0 + 18.0).unwrap();
+    let cmds = run.commands();
+    assert!(!cmds.is_empty());
+    for c in &cmds {
+        assert_eq!(c.ops, ["set_props"], "{cmds:?}");
+    }
+    run.pointer_up(x0 + 26.0, y0 + 18.0).unwrap();
+    run.close().unwrap();
+}
+
+#[test]
 fn dragging_within_a_column_reorders_it() {
     let (mut run, dir) = start("reorder");
     // Column 1 (In progress): "Board app", "Detail panel", "Autosave". Drag the first below the
@@ -785,9 +823,13 @@ fn board_timing() {
     use std::time::Instant;
     let dir = data_dir("timing");
     write_big_board(&dir, 50);
+    // `ROSAS_PROFILE=1` prints Colibri's time per render (build / resolve / diff).
+    let env = std::env::var("ROSAS_PROFILE")
+        .map(|v| vec![("ROSAS_PROFILE".to_string(), v)])
+        .unwrap_or_default();
     let options = HostOptions {
         args: vec!["--data".into(), dir.to_string_lossy().into_owned()],
-        env: Some(Vec::new()),
+        env: Some(env),
         unix_time: None,
     };
     let t0 = Instant::now();
@@ -818,6 +860,7 @@ fn board_timing() {
     run.pointer_down(c.0, c.1).unwrap();
     run.pointer_move(c.0 + 12.0, c.1 + 8.0).unwrap();
     let t = Instant::now();
+    let (n0, f0) = run.rune_frames();
     let steps = 40;
     for i in 0..steps {
         let y = c.1 + 10.0 + (i as f32) * 6.0;
@@ -826,6 +869,12 @@ fn board_timing() {
     println!(
         "drag frame (move, render, patch): {:?} each",
         t.elapsed() / steps
+    );
+    let (n1, f1) = run.rune_frames();
+    println!(
+        "  of which Rune's frames: {} ({:?} each)",
+        n1 - n0,
+        (f1 - f0) / (n1 - n0)
     );
     run.pointer_up(c.0 + 300.0, c.1 + 200.0).unwrap();
 
