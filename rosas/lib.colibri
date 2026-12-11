@@ -1,10 +1,12 @@
-// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M0 spike.
+// Rosa's: a GUI library for Colibri, on top of the Rune UI framework. M1 (core).
 //
 //     import rosas as gui
 //
-// A view is a class that implements `View`. `render` builds a tree of `El` values; the app loop
-// sends the whole tree to Rune (no diffing yet), waits for an event, runs the handler that was
-// attached to the pressed element, and renders again when a handler changed something.
+// A view is a class that implements `View`. `render` builds a tree of `El` values. The app loop
+// keeps the tree it sent last (a `Surface`), diffs the new one against it, and sends Rune only
+// the difference (one `patch` line per render; the first render is a `replace_tree`). Nodes keep
+// their Rune `NodeId` while they stay in the tree. A view can embed another (`gui.view(child)`),
+// and `notify()` on any `Cx`, from a handler or from a coroutine, schedules a re-render.
 
 import json
 import rosas_native
@@ -18,26 +20,45 @@ pub struct Handler {
 }
 
 // One node of the element tree. A class, so the builder methods below change it in place and
-// return it (`gui.col().gap(12).pad(16)` allocates nothing per call).
+// return it (`gui.col().gap(12).pad(16)` allocates nothing per call). `id` is the Rune node id,
+// assigned by the `Surface` that sends the tree.
 pub class El {
     kind: str
     key: str? = none
     props: wire.Props = wire.Props {}
     children: List[El] = []
     press: Handler? = none
+    hover: fn(bool)? = none
+    view: View? = none
+    id: int = 0
 }
 
 pub fn col() -> El => El { kind: "col" }
 
 pub fn row() -> El => El { kind: "row" }
 
+// A plain box. Its children are placed by `.absolute(x, y)` or by ordinary flow: the layer
+// container of the kit (a stack).
+pub fn stack() -> El => El { kind: "box" }
+
 pub fn spacer() -> El => El { kind: "spacer" }
+
+// A container that scrolls vertically; `.scroll("both")` etc. choose another mode.
+pub fn scroll() -> El {
+    let e = El { kind: "col" }
+    e.props.scroll = some("vertical")
+    return e
+}
 
 pub fn text(content: str) -> El {
     let e = El { kind: "text" }
     e.props.text = some(content)
     return e
 }
+
+// A child view: `render` of `v` runs at its place in the tree, with a `Cx` of its own whose
+// `notify()` re-renders the whole app. Give it a `.key()` to keep it when siblings move.
+pub fn view(v: View) -> El => El { kind: "view", view: some(v) }
 
 // A pressable box with a label: the first control of the kit that will come later.
 pub fn button(label: str) -> El {
@@ -54,7 +75,8 @@ pub fn button(label: str) -> El {
 }
 
 impl El {
-    // Identity across renders, and how tests and handlers find the node.
+    // Identity across renders (among siblings), and how tests find the node. Without one, a node
+    // is matched by its position among its siblings.
     pub fn key(self, k: str) -> El {
         self.key = some(k)
         return self
@@ -72,6 +94,81 @@ impl El {
         return self
     }
 
+    // ---- size ----
+
+    pub fn w(self, v: float) -> El {
+        self.props.w = some(v)
+        return self
+    }
+
+    pub fn h(self, v: float) -> El {
+        self.props.h = some(v)
+        return self
+    }
+
+    pub fn w_full(self) -> El {
+        self.props.w_full = some(true)
+        return self
+    }
+
+    pub fn h_full(self) -> El {
+        self.props.h_full = some(true)
+        return self
+    }
+
+    pub fn w_fit(self) -> El {
+        self.props.w_fit = some(true)
+        return self
+    }
+
+    pub fn h_fit(self) -> El {
+        self.props.h_fit = some(true)
+        return self
+    }
+
+    // Fractions (0..1) of the parent.
+    pub fn w_frac(self, v: float) -> El {
+        self.props.w_frac = some(v)
+        return self
+    }
+
+    pub fn h_frac(self, v: float) -> El {
+        self.props.h_frac = some(v)
+        return self
+    }
+
+    pub fn min_w(self, v: float) -> El {
+        self.props.min_w = some(v)
+        return self
+    }
+
+    pub fn max_w(self, v: float) -> El {
+        self.props.max_w = some(v)
+        return self
+    }
+
+    pub fn min_h(self, v: float) -> El {
+        self.props.min_h = some(v)
+        return self
+    }
+
+    pub fn max_h(self, v: float) -> El {
+        self.props.max_h = some(v)
+        return self
+    }
+
+    pub fn grow(self, v: float) -> El {
+        self.props.grow = some(v)
+        return self
+    }
+
+    pub fn shrink(self, v: float) -> El {
+        self.props.shrink = some(v)
+        return self
+    }
+
+    // ---- spacing ----
+
     pub fn pad(self, v: float) -> El {
         self.props.pad = some(v)
         return self
@@ -87,25 +184,84 @@ impl El {
         return self
     }
 
+    pub fn pt(self, v: float) -> El {
+        self.props.pt = some(v)
+        return self
+    }
+
+    pub fn pr(self, v: float) -> El {
+        self.props.pr = some(v)
+        return self
+    }
+
+    pub fn pb(self, v: float) -> El {
+        self.props.pb = some(v)
+        return self
+    }
+
+    pub fn pl(self, v: float) -> El {
+        self.props.pl = some(v)
+        return self
+    }
+
+    pub fn mt(self, v: float) -> El {
+        self.props.mt = some(v)
+        return self
+    }
+
+    pub fn mr(self, v: float) -> El {
+        self.props.mr = some(v)
+        return self
+    }
+
+    pub fn mb(self, v: float) -> El {
+        self.props.mb = some(v)
+        return self
+    }
+
+    pub fn ml(self, v: float) -> El {
+        self.props.ml = some(v)
+        return self
+    }
+
     pub fn gap(self, v: float) -> El {
         self.props.gap = some(v)
         return self
     }
 
-    pub fn w(self, v: float) -> El {
-        self.props.w = some(v)
+    // ---- flex ----
+
+    // Cross-axis alignment: "start", "center", "end", "stretch", "baseline".
+    pub fn align(self, a: str) -> El {
+        self.props.align_items = some(a)
         return self
     }
 
-    pub fn h(self, v: float) -> El {
-        self.props.h = some(v)
+    // Main-axis distribution: "start", "center", "end", "between", "around", "evenly".
+    pub fn justify(self, j: str) -> El {
+        self.props.justify = some(j)
         return self
     }
 
-    pub fn grow(self, v: float) -> El {
-        self.props.grow = some(v)
+    // Lets a row/column wrap onto further lines.
+    pub fn wrap(self) -> El {
+        self.props.flex_wrap = some(true)
         return self
     }
+
+    // Takes the element out of the flow, at (x, y) in its parent.
+    pub fn absolute(self, x: float, y: float) -> El {
+        self.props.absolute = some([x, y])
+        return self
+    }
+
+    // "vertical", "vertical_stick_bottom", "horizontal" or "both".
+    pub fn scroll(self, mode: str) -> El {
+        self.props.scroll = some(mode)
+        return self
+    }
+
+    // ---- paint ----
 
     pub fn fill(self, color: str) -> El {
         self.props.fill = some(color)
@@ -123,19 +279,19 @@ impl El {
         return self
     }
 
-    // Cross-axis alignment: "start", "center", "end", "stretch".
-    pub fn align(self, a: str) -> El {
-        self.props.align_items = some(a)
+    pub fn opacity(self, v: float) -> El {
+        self.props.opacity = some(v)
         return self
     }
 
-    // Main-axis distribution: "start", "center", "end", "between", "around", "evenly".
-    pub fn justify(self, j: str) -> El {
-        self.props.justify = some(j)
+    // "pointer", "text", "grab", "not_allowed", ...
+    pub fn cursor(self, c: str) -> El {
+        self.props.cursor = some(c)
         return self
     }
 
-    // Text style (on `text` elements).
+    // ---- text (on `text` elements) ----
+
     pub fn color(self, c: str) -> El {
         self.props.color = some(c)
         return self
@@ -151,9 +307,70 @@ impl El {
         return self
     }
 
+    pub fn line_height(self, v: float) -> El {
+        self.props.line_height = some(v)
+        return self
+    }
+
+    pub fn italic(self) -> El {
+        self.props.italic = some(true)
+        return self
+    }
+
+    pub fn mono(self) -> El {
+        self.props.mono = some(true)
+        return self
+    }
+
+    // "start", "center", "end".
+    pub fn text_align(self, a: str) -> El {
+        self.props.text_align = some(a)
+        return self
+    }
+
+    pub fn wrap_text(self) -> El {
+        self.props.wrap_text = some(true)
+        return self
+    }
+
+    pub fn truncate(self) -> El {
+        self.props.truncate = some(true)
+        return self
+    }
+
+    pub fn max_lines(self, n: int) -> El {
+        self.props.max_lines = some(n)
+        return self
+    }
+
+    // ---- behaviour ----
+
     pub fn on_press(self, h: Handler) -> El {
         self.press = some(h)
-        self.props.on_press = true
+        self.props.on_press = some(true)
+        return self
+    }
+
+    // Called with `true` when the pointer enters and `false` when it leaves. Rune has no hover
+    // *style*: a view keeps a `hovered` flag and renders another fill (`cx.hover_handler`).
+    pub fn on_hover(self, f: fn(bool)) -> El {
+        self.hover = some(f)
+        self.props.on_hover = some(true)
+        return self
+    }
+
+    pub fn disabled(self) -> El {
+        self.props.disabled = some(true)
+        return self
+    }
+
+    pub fn label(self, l: str) -> El {
+        self.props.label = some(l)
+        return self
+    }
+
+    pub fn test_id(self, id: str) -> El {
+        self.props.test_id = some(id)
         return self
     }
 }
@@ -165,16 +382,18 @@ pub interface View {
     fn render(self, cx: Cx) -> El
 }
 
-// What `render` gets. It makes handlers (`cx.handler`) and says that the view changed
-// (`cx.notify()`).
+// What `render` gets. It makes handlers (`cx.handler`) and says that something changed
+// (`cx.notify()`). The `Cx` of a child view has the `Cx` of its parent view as `parent`, up to
+// the app's root `Cx`; `notify` goes up that chain, so any of them schedules a re-render.
 pub class Cx {
     dirty: bool = true
+    parent: Cx? = none
 }
 
 impl Cx {
     // A handler that gets the view back, so it never captures `self`:
     //     cx.handler(self, fn(c: Counter) { c.count += 1 })
-    // Running it marks the view changed.
+    // Running it calls `notify`.
     //
     // GAP: the plan's `cx.handler(fn(c: Counter) ..)` needs `Cx` to turn its `View` back into a
     // `Counter` (an interface value has no downcast: `as[T]` exists for `Error` only), so the
@@ -184,14 +403,52 @@ impl Cx {
         return Handler {
             run: fn() {
                 f(view)
-                self.dirty = true
+                self.notify()
             }
         }
     }
 
-    pub fn notify(self) {
-        self.dirty = true
+    // The same for `El.on_hover`.
+    pub fn hover_handler[V](self, view: V, f: fn(V, bool)) -> fn(bool) {
+        return fn(h: bool) {
+            f(view, h)
+            self.notify()
+        }
     }
+
+    // Embeds `v` as a child view (same as `gui.view(v)`).
+    pub fn child(self, v: View) -> El => view(v)
+
+    // Schedules a re-render. Safe from a coroutine: the app loop is woken (`rosas_native.wake`),
+    // so the redraw does not wait for a UI event.
+    pub fn notify(self) {
+        if let some(p) = self.parent {
+            self.dirty = true
+            p.notify()
+            return
+        }
+        if !self.dirty {
+            self.dirty = true
+            rosas_native.wake()
+        }
+    }
+}
+
+// Replaces every `gui.view(v)` element by what `v` renders (recursively), so the tree that is
+// diffed has plain elements only. The rendered root takes the key of the `view` element, if any.
+fn resolve(e: El, cx: Cx) -> El {
+    if let some(v) = e.view {
+        let child_cx = Cx { parent: some(cx) }
+        let r = resolve(v.render(child_cx), child_cx)
+        if let some(k) = e.key {
+            r.key = some(k)
+        }
+        return r
+    }
+    for i in 0..e.children.len() {
+        e.children[i] = resolve(e.children[i], cx)
+    }
+    return e
 }
 
 // How many elements the tree has (the root counts).
@@ -203,39 +460,203 @@ pub fn node_count(e: El) -> int {
     return n
 }
 
-// ---- encoding ----
+// ---- the retained tree and the diff ----
 
-class Ids {
-    next: int = 1
+// The tree Rune holds, as the elements that made it (each with its node id), the id counter, and
+// the handlers of the latest render by node id (an event carries the id, so keys need not be
+// unique across views).
+pub class Surface {
+    old: El? = none
+    next_id: int = 1
+    ops: List[str] = []
+    full: bool = false
+    press: Map[int, fn()] = Map[int, fn()]()
+    hover: Map[int, fn(bool)] = Map[int, fn(bool)]()
 }
 
-fn to_node(e: El, ids: Ids, table: Map[str, fn()]) -> wire.Node {
-    let id = ids.next
-    ids.next += 1
+impl Surface {
+    pub fn new() -> Surface => Surface {}
+
+    // Forget what Rune holds: the next `update` is a full `replace_tree` (after a refused patch).
+    pub fn reset(self) {
+        self.old = none
+    }
+
+    // Was the last line a `replace_tree`?
+    pub fn was_full(self) -> bool => self.full
+
+    // The NDJSON line that brings Rune from the previous tree to `root`: `replace_tree` the first
+    // time (or when the root's kind changed), then a `patch` with only the differences, or `none`
+    // when nothing changed. `root` must have no `view` elements left (see `App.run`).
+    pub fn update(self, root: El) -> str? {
+        self.press.clear()
+        self.hover.clear()
+        self.ops = []
+        root.props.w_full = some(true)
+        root.props.h_full = some(true)
+        let mut line: str? = none
+        if let some(o) = self.old {
+            if o.kind == root.kind {
+                self.full = false
+                diff_node(root, o, self)
+                if self.ops.len() > 0 {
+                    line = some(wire.patch_line(self.ops))
+                }
+                self.old = some(root)
+                return line
+            }
+        }
+        self.full = true
+        assign(root, self)
+        self.old = some(root)
+        return some(wire.tree_line(to_node(root)))
+    }
+}
+
+fn register(e: El, s: Surface) {
+    if let some(h) = e.press {
+        s.press[e.id] = h.run
+    }
+    if let some(f) = e.hover {
+        s.hover[e.id] = f
+    }
+}
+
+// Gives ids to a whole new tree.
+fn assign(e: El, s: Surface) {
+    e.id = s.next_id
+    s.next_id += 1
+    register(e, s)
+    for c in e.children {
+        assign(c, s)
+    }
+}
+
+fn to_node(e: El) -> wire.Node {
     let kids: List[wire.Node] = []
     for c in e.children {
-        kids.push(to_node(c, ids, table))
+        kids.push(to_node(c))
     }
-    let mut key = e.key
-    if let some(h) = e.press {
-        let k = key or "~{id}"
-        table[k] = h.run
-        key = some(k)
-    }
-    return wire.Node { id: id, kind: e.kind, key: key, props: e.props, children: kids }
+    return wire.Node { id: e.id, kind: e.kind, key: e.key, props: e.props, children: kids }
 }
 
-fn root_node(root: El, table: Map[str, fn()]) -> wire.Node {
-    let mut node = to_node(root, Ids {}, table)
-    node.props.w_full = true
-    node.props.h_full = true
-    return node
+// Ops that create a new subtree (detached; the caller attaches its root).
+fn create_subtree(e: El, s: Surface) {
+    e.id = s.next_id
+    s.next_id += 1
+    register(e, s)
+    s.ops.push(wire.op_create(wire.Node { id: e.id, kind: e.kind, key: e.key, props: e.props }))
+    if e.children.len() > 0 {
+        let ids: List[int] = []
+        for c in e.children {
+            create_subtree(c, s)
+            ids.push(c.id)
+        }
+        s.ops.push(wire.op_set_children(e.id, ids))
+    }
 }
 
-// The NDJSON line that replaces Rune's tree with `root`. Public for tests and benchmarks.
-pub fn encode_tree(root: El) -> str {
-    let table = Map[str, fn()]()
-    return wire.tree_line(root_node(root, table))
+// `n` (new) takes over the node of `o` (old): same id, and ops for what differs.
+fn diff_node(n: El, o: El, s: Surface) {
+    n.id = o.id
+    register(n, s)
+    if n.key != o.key {
+        s.ops.push(wire.op_set_key(n.id, n.key))
+    }
+    if n.props != o.props {
+        let mut as_text = false
+        if n.kind == "text" {
+            // Only the text differs? (`o` is dropped after this, so it may be changed.)
+            o.props.text = n.props.text
+            as_text = n.props == o.props
+        }
+        if as_text {
+            s.ops.push(wire.op_set_text(n.id, n.props.text or ""))
+        } else {
+            s.ops.push(wire.op_set_props(n.id, n.props))
+        }
+    }
+    if n.kind != "text" && n.kind != "spacer" {
+        diff_children(n, o, s)
+    }
+}
+
+// How a child is matched: by its key, else by its position among the siblings.
+fn child_key(e: El, i: int) -> str {
+    if let some(k) = e.key {
+        return "k{k}"
+    }
+    return "i{i}"
+}
+
+// Same count, and the same kind and key at every position: no lookup needed.
+fn same_shape(a: List[El], b: List[El]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].kind != b[i].kind || a[i].key != b[i].key {
+            return false
+        }
+    }
+    return true
+}
+
+fn diff_children(n: El, o: El, s: Surface) {
+    let news = n.children
+    let olds = o.children
+    if same_shape(news, olds) {
+        for i in 0..news.len() {
+            diff_node(news[i], olds[i], s)
+        }
+        return
+    }
+    let by_key = Map[str, int]()
+    for i in 0..olds.len() {
+        by_key[child_key(olds[i], i)] = i
+    }
+    let used: List[bool] = []
+    for i in 0..olds.len() {
+        used.push(false)
+    }
+    let ids: List[int] = []
+    let fresh: List[int] = []
+    let mut in_order = true
+    let mut last = -1
+    for i in 0..news.len() {
+        let c = news[i]
+        let mut j = -1
+        if let some(m) = by_key.get(child_key(c, i)) {
+            if !used[m] && olds[m].kind == c.kind {
+                j = m
+            }
+        }
+        if j >= 0 {
+            used[j] = true
+            diff_node(c, olds[j], s)
+            if j < last {
+                in_order = false
+            }
+            last = j
+        } else {
+            create_subtree(c, s)
+            fresh.push(i)
+        }
+        ids.push(c.id)
+    }
+    for j in 0..olds.len() {
+        if !used[j] {
+            s.ops.push(wire.op_remove(olds[j].id))
+        }
+    }
+    if in_order {
+        // The kept children are in their old order: insert the new ones at their final places.
+        for i in fresh {
+            s.ops.push(wire.op_insert_child(n.id, ids[i], i))
+        }
+    } else {
+        s.ops.push(wire.op_set_children(n.id, ids))
+    }
 }
 
 // ---- the app ----
@@ -247,25 +668,32 @@ pub class App {
 impl App {
     pub fn new() -> App => App {}
 
-    // M0 has one window, and its title is fixed by the host (`rosas-run`).
+    // M1 has one window, and its title is fixed by the host (`rosas-run`).
     pub fn window(self, title: str, root: View) -> App {
         self.root = some(root)
         return self
     }
 
-    // Runs until the window closes: render, send, wait for an event, handle it, repeat.
+    // Runs until the window closes: render, send what changed, wait for an event, handle it,
+    // repeat. A `notify` from a coroutine wakes the wait with a `wake` event.
     pub fn run(self) {
         let root = self.root.expect("App.window was not called")
         let cx = Cx {}
-        let table = Map[str, fn()]()
+        let surface = Surface.new()
         while true {
             if cx.dirty {
                 cx.dirty = false
-                table.clear()
-                let tree = root_node(root.render(cx), table)
-                rosas_native.send(wire.tree_line(tree)) or |e| {
-                    print("rosas: Rune refused the tree: {e}")
-                    return
+                let tree = resolve(root.render(cx), cx)
+                if let some(line) = surface.update(tree) {
+                    rosas_native.send(line) or |e| {
+                        print("rosas: Rune refused an update: {e}")
+                        if surface.was_full() {
+                            return
+                        }
+                        // Out of step with Rune: start again from a full tree.
+                        surface.reset()
+                        cx.dirty = true
+                    }
                 }
             }
             let line = rosas_native.next_event()
@@ -276,9 +704,16 @@ impl App {
                 break
             }
             if ev.kind == "press" {
-                if let some(k) = ev.key {
-                    if let some(run) = table.get(k) {
+                if let some(id) = ev.id {
+                    if let some(run) = surface.press.get(id) {
                         run()
+                    }
+                }
+            }
+            if ev.kind == "hover" {
+                if let some(id) = ev.id {
+                    if let some(f) = surface.hover.get(id) {
+                        f(ev.hovered or false)
                     }
                 }
             }

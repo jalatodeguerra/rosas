@@ -1,0 +1,43 @@
+// A coroutine changes state and calls `notify`; no UI event arrives.
+import rosas as gui
+
+class Clock {
+    seconds: int = 0
+    cx: gui.Cx? = none
+    started: bool = false
+}
+
+impl gui.View for Clock {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        self.cx = some(cx)
+        if !self.started {
+            self.started = true
+            let me = self
+            go fn() {
+                for i in 0..3 {
+                    wait(0.1)
+                    me.seconds += 1
+                    if let some(c) = me.cx {
+                        c.notify()
+                    }
+                }
+            }()
+        }
+        return gui.col().children([gui.text("t = {self.seconds}")])
+    }
+}
+
+class Shell {
+    clock: Clock = Clock {}
+}
+
+// The clock is a child view: its `notify` goes up through the parent's `Cx`.
+impl gui.View for Shell {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        return gui.col().children([gui.text("clock"), gui.view(self.clock)])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Ticker", Shell {}).run()
+}

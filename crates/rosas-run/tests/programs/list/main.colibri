@@ -1,0 +1,48 @@
+// A keyed list with buttons that edit it, for the diff tests.
+import rosas as gui
+
+class Items {
+    names: List[str] = ["a", "b", "c"]
+    suffix: str = ""
+}
+
+fn move_first_to_end(l: List[str]) {
+    let first = l.remove(0)
+    l.push(first)
+}
+
+impl gui.View for Items {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let list = gui.col().key("list").gap(4)
+        for n in self.names {
+            list.child(gui.text("item {n}{self.suffix}").key(n))
+        }
+        return gui.col().gap(8).children([
+            gui.row().gap(8).children([
+                gui.button("edit").key("edit").on_press(cx.handler(self, fn(v: Items) {
+                    v.suffix = v.suffix + "!"
+                })),
+                gui.button("rev").key("rev").on_press(cx.handler(self, fn(v: Items) {
+                    v.names.reverse()
+                })),
+                gui.button("push").key("push").on_press(cx.handler(self, fn(v: Items) {
+                    v.names.push("d")
+                })),
+                gui.button("drop").key("drop").on_press(cx.handler(self, fn(v: Items) {
+                    v.names.remove(0)
+                })),
+                gui.button("rotate").key("rotate").on_press(cx.handler(self, fn(v: Items) {
+                    move_first_to_end(v.names)
+                })),
+                gui.button("front").key("front").on_press(cx.handler(self, fn(v: Items) {
+                    v.names.insert(0, "z")
+                })),
+            ]),
+            list,
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Items", Items {}).run()
+}

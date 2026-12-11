@@ -1,13 +1,15 @@
-//! Rosa's M0 spike host.
+//! Rosa's host.
 //!
 //! Rune owns the process main thread (winit refuses to start anywhere else). A Colibri `Vm` is
 //! `!Send` but can be built on any thread, so it lives on a second thread of its own. The two
-//! meet in the host module `rosas_native`, which has exactly two functions:
+//! meet in the host module `rosas_native`, which has three functions:
 //!
 //! * `send(line: str)`: one NDJSON `HostCommand` for Rune (`replace_tree`, `patch`, ...).
 //! * `next_event() -> str`: JSON of the next Rune `EmbedEvent`; waits through `Ctx::run_async`,
 //!   so other coroutines keep running. When the window closes it returns `{"type":"unmounted"}`
-//!   (and keeps returning it).
+//!   (and keeps returning it). `{"type":"wake"}` is a wake-up (below).
+//! * `wake()`: pushes a synthetic `wake` event into the same channel, so a coroutine that
+//!   changed state ends the app loop's wait (`Cx.notify` calls it).
 //!
 //! There are two backends behind those functions: a real window ([`window`]) and Rune's
 //! GPU-free [`rune_embed::HeadlessEmbed`] ([`headless`]), which tests drive step by step.

@@ -3,18 +3,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use rune_embed::{EmbedEvent, EmbedOptions};
+use rune_embed::EmbedOptions;
 
-use crate::native::{Backend, Sink};
+use crate::native::{Backend, Incoming, Sink};
 
 /// Opens a window and runs the program at `path` until it ends or the window closes.
 ///
 /// Must be called on the process main thread (Rune never uses `with_any_thread`).
 pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
     let (app, handle) = rune_embed::build_app(EmbedOptions::new().title(title).size(640.0, 480.0));
-    let (tx, rx) = mpsc::channel::<EmbedEvent>();
+    let (tx, rx) = mpsc::channel::<Incoming>();
+    let event_tx = tx.clone();
     handle.set_on_event(move |event| {
-        let _ = tx.send(event);
+        let _ = event_tx.send(Incoming::Rune(event));
     });
 
     let vm_handle = handle.clone();
@@ -25,7 +26,7 @@ pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
         .spawn(move || -> Result<(), String> {
             // The `Vm` is built here, on this thread: it is `!Send`.
             let result = (|| {
-                let backend = Backend::new(Sink::Window(vm_handle.clone()), rx);
+                let backend = Backend::new(Sink::Window(vm_handle.clone()), rx, tx);
                 let mut vm = crate::load_vm(&path, backend).map_err(|e| e.to_string())?;
                 vm.run_main().map_err(|e| e.to_string())?;
                 // Coroutines `main` started and did not wait for.

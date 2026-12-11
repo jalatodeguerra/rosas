@@ -1,0 +1,5 @@
+[package]
+name = "list"
+
+[dependencies]
+rosas = { path = "../../../../../rosas" }

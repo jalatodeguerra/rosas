@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use colibri_runtime::Vm;
 use rune::Env;
-use rune_embed::{EmbedEvent, HeadlessEmbed, HostCommand, NodeId, NodeKind};
+use rune_embed::{HeadlessEmbed, HostCommand, NodeId, NodeKind};
 
-use crate::native::{Backend, Sink};
+use crate::native::{Backend, Incoming, Sent, Sink};
 
 pub struct Headless {
     vm: Vm,
     embed: Rc<RefCell<HeadlessEmbed>>,
     sent: Rc<std::cell::Cell<usize>>,
+    log: Rc<RefCell<Vec<Sent>>>,
     done: bool,
 }
 
@@ -32,18 +33,21 @@ impl Headless {
             (640.0, 480.0),
             Env::new(true, 1.0),
         )));
-        let (tx, rx) = mpsc::channel::<EmbedEvent>();
+        let (tx, rx) = mpsc::channel::<Incoming>();
+        let event_tx = tx.clone();
         embed.borrow().set_on_event(move |event| {
-            let _ = tx.send(event);
+            let _ = event_tx.send(Incoming::Rune(event));
         });
-        let backend = Backend::new(Sink::Headless(Rc::clone(&embed)), rx);
+        let backend = Backend::new(Sink::Headless(Rc::clone(&embed)), rx, tx);
         let sent = Rc::clone(&backend.sent);
+        let log = Rc::clone(&backend.log);
         let mut vm = crate::load_vm_deferred(path, backend).map_err(|e| e.to_string())?;
         vm.start_entry().map_err(|e| e.to_string())?;
         Ok(Headless {
             vm,
             embed,
             sent,
+            log,
             done: false,
         })
     }
@@ -53,12 +57,33 @@ impl Headless {
         self.sent.get()
     }
 
+    /// Every command the program has sent so far, in order, summarized (`patch` with its op
+    /// kinds, or `replace_tree`).
+    pub fn commands(&self) -> Vec<Sent> {
+        self.log.borrow().clone()
+    }
+
+    /// Forgets the commands recorded so far (so a test can look at what one step sent).
+    pub fn clear_commands(&self) {
+        self.log.borrow_mut().clear();
+    }
+
     /// One scheduler step. Returns `true` once the program has ended.
     pub fn step(&mut self) -> Result<bool, String> {
+        self.step_by(0.001)
+    }
+
+    /// Advances the scheduler's clock by `seconds` (virtual time: a `wait(0.1)` in the program
+    /// is due after `advance(0.1)`, with no real sleeping) and lets what became runnable run.
+    pub fn advance(&mut self, seconds: f64) -> Result<bool, String> {
+        self.step_by(seconds)
+    }
+
+    fn step_by(&mut self, dt: f64) -> Result<bool, String> {
         if self.done {
             return Ok(true);
         }
-        self.vm.tick(0.001).map_err(|e| e.to_string())?;
+        self.vm.tick(dt).map_err(|e| e.to_string())?;
         self.done = self.vm.entry_step().map_err(|e| e.to_string())?;
         Ok(self.done)
     }
@@ -81,6 +106,43 @@ impl Headless {
     /// Steps until the program has sent `n` messages in total.
     pub fn wait_sent(&mut self, n: usize) -> Result<(), String> {
         self.until(&format!("send #{n}"), |h| h.sent() >= n)
+    }
+
+    /// Steps until the retained tree satisfies `cond` (see `texts`).
+    pub fn wait_for(
+        &mut self,
+        what: &str,
+        cond: impl Fn(&Headless) -> bool,
+    ) -> Result<(), String> {
+        self.until(what, cond)
+    }
+
+    /// The caller keys of the children of the node with key `parent`, in order (`~` for a
+    /// child without a key).
+    pub fn child_keys(&self, parent: &str) -> Option<Vec<String>> {
+        let id = self.node_by_key(parent)?;
+        let embed = self.embed.borrow();
+        let store = embed.store();
+        Some(
+            store
+                .children_of(id)?
+                .iter()
+                .map(|c| store.node_key(*c).unwrap_or("~").to_string())
+                .collect(),
+        )
+    }
+
+    /// How many nodes the retained tree has.
+    pub fn node_count(&self) -> usize {
+        let embed = self.embed.borrow();
+        let store = embed.store();
+        let mut n = 0;
+        let mut stack: Vec<NodeId> = store.root().into_iter().collect();
+        while let Some(id) = stack.pop() {
+            n += 1;
+            stack.extend(store.children_of(id).unwrap_or_default());
+        }
+        n
     }
 
     /// The node whose caller key is `key`.
