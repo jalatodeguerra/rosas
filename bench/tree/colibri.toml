@@ -1,0 +1,5 @@
+[package]
+name = "tree_bench"
+
+[dependencies]
+rosas = { path = "../../rosas" }

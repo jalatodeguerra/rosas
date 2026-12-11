@@ -1,0 +1,18 @@
+[package]
+name = "rosas-run"
+description = "Rosa's M0 spike host: runs a Colibri program that drives a Rune window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rune = { workspace = true }
+rune-embed = { workspace = true }
+colibri-runtime = { workspace = true }
+colibri-std = { workspace = true }
+serde_json = "1"
+
+[[bin]]
+name = "rosas-run"
+path = "src/main.rs"

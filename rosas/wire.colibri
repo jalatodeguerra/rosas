@@ -1,0 +1,64 @@
+// The wire format of Rune's embedding protocol (rune-embed's `TreeSpec`, `NodeProps` and
+// `EmbedEvent`), as plain Colibri structs that `json.encode` / `json.decode` turn into the exact
+// JSON Rune reads. Internal to the package: nothing here is part of the public API.
+//
+// Optional fields carry `@skip_none`, so an unset property is absent from the JSON and Rune's
+// serde defaults apply.
+
+import json
+
+pub struct Props {
+    @skip_none w: float? = none
+    @skip_none h: float? = none
+    w_full: bool = false
+    h_full: bool = false
+    @skip_none grow: float? = none
+    @skip_none pad: float? = none
+    @skip_none px: float? = none
+    @skip_none py: float? = none
+    @skip_none gap: float? = none
+    @skip_none align_items: str? = none
+    @skip_none justify: str? = none
+    @skip_none fill: str? = none
+    @skip_none radius: float? = none
+    @skip_none border_width: float? = none
+    @skip_none border_color: str? = none
+    @skip_none cursor: str? = none
+    @skip_none text: str? = none
+    @skip_none font_size: float? = none
+    @skip_none font_weight: float? = none
+    @skip_none color: str? = none
+    @skip_none label: str? = none
+    @skip_none role: str? = none
+    on_press: bool = false
+}
+
+pub struct Node {
+    pub id: int
+    pub kind: str
+    @skip_none pub key: str? = none
+    pub props: Props
+    pub children: List[Node] = []
+}
+
+// One NDJSON line for `rosas_native.send`.
+pub struct ReplaceTree {
+    pub cmd: str
+    pub tree: Node
+}
+
+// What `rosas_native.next_event` returns. Only the fields the library reads; the others in
+// Rune's `EmbedEvent` (`id`, `value`, `seq`, ...) are ignored by the decoder.
+pub struct Event {
+    @rename("type") pub kind: str
+    @skip_none pub key: str? = none
+    @skip_none pub message: str? = none
+}
+
+pub fn tree_line(root: Node) -> str {
+    return json.encode(ReplaceTree { cmd: "replace_tree", tree: root }).expect("a tree encodes")
+}
+
+pub fn parse_event(line: str) -> Event? {
+    return json.decode[Event](line) or none
+}
