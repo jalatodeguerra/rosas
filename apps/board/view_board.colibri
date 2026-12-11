@@ -65,9 +65,14 @@ pub fn card_el(cx: gui.Cx, c: state.Ctl, card: model.Card, ghost: bool) -> gui.E
     }
     el.child(meta)
     if ghost {
-        el.w(c.drag.w).absolute(c.drag.wx - c.drag.grab_x, c.drag.wy - c.drag.grab_y)
+        // It must stay under the pointer: no springs, and it is gone the frame the drag ends.
+        el.w(c.drag.w).absolute(c.drag.wx - c.drag.grab_x, c.drag.wy - c.drag.grab_y).instant()
+            .transition(gui.no_transition())
         return el
     }
+    // A card that is added (new, or dropped in another column) grows in a little; one that
+    // moves inside its column glides to its new place (Rune's default layout spring).
+    el.transition(gui.scale_in(0.96).timed(0.22, 0.1))
     el.on_hover(fn(h: bool) {
         if h && c.hover != id {
             c.hover = id

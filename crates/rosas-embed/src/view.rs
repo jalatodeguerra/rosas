@@ -15,7 +15,8 @@ use crate::host::EmbedState;
 use crate::props::NodeProps;
 use crate::store::{RetainedNode, TreeStore, TxCmd};
 use crate::types::{
-    ClipMode, ColorSpec, EmbedEvent, ItemsAlign, Justify, NodeId, NodeKind, ScrollMode,
+    ClipMode, ColorSpec, EmbedEvent, ItemsAlign, Justify, MotionSpec, NodeId, NodeKind, ScrollMode,
+    TransitionKind, TransitionSpec,
 };
 
 const DEFAULT_FONT_SIZE: f32 = 14.0;
@@ -425,6 +426,7 @@ fn apply_rosas_props(
             tx.live_only();
         });
     }
+    out = apply_motion_props(out, props);
     if props.on_scroll {
         let events = Arc::clone(events);
         let key = key.map(str::to_owned);
@@ -440,6 +442,50 @@ fn apply_rosas_props(
                 viewport_h: at.viewport[1],
             });
         });
+    }
+    out
+}
+
+/// ROSAS: the spring of `m` (duration 0 is no motion).
+fn spring_of(m: MotionSpec) -> rune::Spring {
+    if m.duration <= 0.0 {
+        rune::Spring::NONE
+    } else {
+        rune::Spring::new(m.duration, m.bounce)
+    }
+}
+
+/// ROSAS: the presence transition of `t`.
+fn transition_of(t: &TransitionSpec) -> rune::Transition {
+    use rune::Transition;
+    let edge = t.edge.unwrap_or(crate::types::EdgeKind::Bottom).to_rune();
+    let mut out = match t.kind {
+        TransitionKind::None => Transition::none(),
+        TransitionKind::Fade => Transition::opacity(),
+        TransitionKind::Scale => Transition::scale(t.scale.unwrap_or(0.92)),
+        TransitionKind::Offset => Transition::offset(t.x.unwrap_or(0.0), t.y.unwrap_or(0.0)),
+        TransitionKind::Move => Transition::move_edge(edge),
+        TransitionKind::Push => Transition::push(edge),
+        TransitionKind::Slide => Transition::slide(),
+        TransitionKind::Blur => Transition::blur(t.scale.unwrap_or(4.0)),
+    };
+    if let Some(duration) = t.duration.filter(|_| t.kind != TransitionKind::None) {
+        let enter = rune::Spring::new(duration, t.bounce.unwrap_or(0.0));
+        out = out.springs(rune::SpringPair::with_exit_ratio(enter, 0.8));
+    }
+    out
+}
+
+/// ROSAS: `motion`, `transition` and `instant` (see [`NodeProps`]).
+fn apply_motion_props(mut out: El, props: &NodeProps) -> El {
+    if let Some(m) = props.motion {
+        out = out.motion(spring_of(m));
+    }
+    if let Some(t) = &props.transition {
+        out = out.transition(transition_of(t));
+    }
+    if props.instant {
+        out = out.instant_changes();
     }
     out
 }

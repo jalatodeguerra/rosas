@@ -666,7 +666,113 @@ impl El {
         self.st.push(.TestId(id))
         return self
     }
+
+    // ---- motion ----
+    //
+    // Rune animates what changes between two renders: a node that moves or resizes glides to its
+    // new place on a spring, colours and opacity blend, a node that appears or goes away fades.
+    // That is on by default (for changes the user's input caused, or `cx.animated()` asks for).
+    // These calls tune it for one element.
+
+    // The spring this element's own size, position, colour and opacity changes ride:
+    // `.animate(.Snappy)`. `.Instant` lands them at once.
+    pub fn animate(self, feel: Feel) -> El => self.animate_spring(spring(feel))
+
+    // The same with a spring of your own (see `Spring`).
+    pub fn animate_spring(self, s: Spring) -> El {
+        self.st.push(.Motion(wire.MotionSpec { duration: s.duration, bounce: s.bounce }))
+        return self
+    }
+
+    // Everything inside this element changes at once (no springs, no fades): a drag ghost that
+    // must stay under the pointer.
+    pub fn instant(self) -> El {
+        self.st.push(.Instant)
+        return self
+    }
+
+    // How this element enters (when a render adds it) and leaves (when one removes it):
+    // `.transition(gui.scale_in(0.94))`. Without it Rune fades it in and out.
+    pub fn transition(self, t: Transition) -> El {
+        let spec = wire.TransitionSpec { kind: t.kind, scale: t.scale, x: t.x, y: t.y, edge: t.edge, duration: t.duration, bounce: t.bounce }
+        self.st.push(.Presence(spec))
+        return self
+    }
 }
+
+// The feels of `spring`: Rune's springs by name.
+pub enum Feel {
+    Instant
+    Quick
+    Smooth
+    Snappy
+    Bouncy
+    Slow
+}
+
+// A spring as Rune takes it: the perceptual `duration` in seconds and a `bounce` in -1..1 (0
+// settles without overshoot).
+pub struct Spring {
+    pub duration: float
+    pub bounce: float = 0.0
+}
+
+// A named spring: `Quick` 0.18 s, `Smooth` 0.3 s, `Snappy` 0.3 s with a little overshoot,
+// `Bouncy` 0.45 s with more, `Slow` 0.55 s, `Instant` none.
+pub fn spring(feel: Feel) -> Spring {
+    return match feel {
+        Instant => Spring { duration: 0.0 }
+        Quick => Spring { duration: 0.18 }
+        Smooth => Spring { duration: 0.3 }
+        Snappy => Spring { duration: 0.3, bounce: 0.15 }
+        Bouncy => Spring { duration: 0.45, bounce: 0.3 }
+        Slow => Spring { duration: 0.55 }
+    }
+}
+
+// How an element enters and leaves (see `El.transition`). The constructors below set `kind` and
+// what it needs; `timed` replaces the springs.
+pub struct Transition {
+    pub kind: str
+    pub scale: float? = none
+    pub x: float? = none
+    pub y: float? = none
+    pub edge: str? = none
+    pub duration: float? = none
+    pub bounce: float? = none
+}
+
+impl Transition {
+    // The enter takes `duration` seconds (the exit a fifth less) with this `bounce`.
+    pub fn timed(self, duration: float, bounce: float) -> Transition {
+        let mut t = self
+        t.duration = some(duration)
+        t.bounce = some(bounce)
+        return t
+    }
+}
+
+// Fade (what Rune does when nothing is said).
+pub fn fade() -> Transition => Transition { kind: "fade" }
+
+// No transition: the element shows and goes in the frame the render changes it.
+pub fn no_transition() -> Transition => Transition { kind: "none" }
+
+// Grows from `from` (0..1, 0.94 is subtle) about its centre, with a fade, and shrinks back.
+pub fn scale_in(from: float) -> Transition => Transition { kind: "scale", scale: some(from) }
+
+// Moves in from `(x, y)` points away and back out to it, fading as it goes.
+pub fn offset_in(x: float, y: float) -> Transition => Transition { kind: "offset", x: some(x), y: some(y) }
+
+// Slides in from an edge ("leading", "trailing", "top" or "bottom") by its own size, and out
+// through it.
+pub fn slide_from(edge: str) -> Transition => Transition { kind: "move", edge: some(edge) }
+
+// Slides in from an edge and out through the opposite one, fading.
+pub fn push_from(edge: str) -> Transition => Transition { kind: "push", edge: some(edge) }
+
+// Fades with a blur of `sigma` points.
+pub fn blur_in(sigma: float) -> Transition => Transition { kind: "blur", scale: some(sigma) }
 
 // What a `memo` element holds until it is resolved.
 pub struct Memo {
@@ -705,6 +811,8 @@ pub class UiState {
     // While a memo is built, what it read with `get_flag`/`get_num`/`get_str` (see `Read`).
     tracking: int = 0
     reads: List[Read] = []
+    // `cx.animated()` was called since the last render.
+    animate: bool = false
     renders: int = 0
     touched: int = 0
     builds: int = 0
@@ -953,8 +1061,16 @@ impl Cx {
         go fn() {
             wait(secs)
             f()
+            me.animated()
             me.notify()
         }()
+    }
+
+    // The next render is animated even though no input caused it (a timer or a coroutine
+    // changed the state): what it adds fades or slides in, what it removes goes out, and what
+    // moves glides. Without this Rune lands such a render at once. Call it before `notify`.
+    pub fn animated(self) {
+        self.ui.animate = true
     }
 
     // Handlers with the value a control reports (they re-render, like `handler`).
@@ -1259,6 +1375,8 @@ pub class Surface {
     next_id: int = 1
     ops: List[str] = []
     full: bool = false
+    // The next patch is marked animated (`cx.animated()`): see `Cx.animated`.
+    animate: bool = false
     press: Map[int, fn()] = Map[int, fn()]()
     hover: Map[int, fn(bool)] = Map[int, fn(bool)]()
     input: Map[int, fn(str)] = Map[int, fn(str)]()
@@ -1421,7 +1539,7 @@ impl Surface {
                 self.full = false
                 diff_node(root, o, self)
                 if self.ops.len() > 0 {
-                    line = some(wire.patch_line(self.ops))
+                    line = some(wire.patch_line(self.ops, self.animate))
                 }
                 self.old = some(root)
                 return line
@@ -1815,6 +1933,8 @@ impl App {
                         tree.st.push(p)
                     }
                 }
+                surface.animate = cx.ui.animate
+                cx.ui.animate = false
                 let upd = surface.update(tree)
                 if profile {
                     let t3 = time.monotonic()
@@ -1845,6 +1965,9 @@ impl App {
                 break
             }
             surface.handle(ev)
+            if moves_things(ev.kind) {
+                cx.ui.animate = true
+            }
             // Whatever else is already queued (a burst of pointer moves while the last render
             // was running) is handled before the next render: one render per burst, not per event.
             let mut more = 0
@@ -1863,12 +1986,27 @@ impl App {
                     break
                 }
                 surface.handle(ev2)
+                if moves_things(ev2.kind) {
+                    cx.ui.animate = true
+                }
             }
             if closed {
                 break
             }
+            if !cx.dirty {
+                cx.ui.animate = false
+            }
         }
     }
+}
+
+// Does an event of this kind make the render it causes animated? A window's Rune lands changes
+// that no input caused at once, and the host's patches arrive after the input, so the host says
+// which ones count: presses, hovers, focus, key actions and drags do; typing (a field's text
+// changes and what it filters would animate on every key), scroll and layout reports and
+// wake-ups do not (`cx.animated()` asks for one by hand).
+fn moves_things(kind: str) -> bool {
+    return kind == "press" || kind == "hover" || kind == "focus" || kind == "action" || kind == "drag" || kind == "double_press"
 }
 
 fn ms_of(ns: int) -> str => "{float(ns) / 1000000.0:.2} ms"

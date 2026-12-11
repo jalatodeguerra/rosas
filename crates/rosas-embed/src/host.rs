@@ -154,6 +154,13 @@ impl EmbedState {
         res
     }
 
+    /// ROSAS: [`EmbedState::apply_ops`] for a commit the host wants animated (see
+    /// [`HostCommand::PatchAnimated`]).
+    pub fn apply_ops_animated(&mut self, ops: &[TreeOp], tx: &mut Tx) -> Result<bool, PatchError> {
+        tx.animated();
+        self.apply_ops(ops, tx)
+    }
+
     /// ROSAS: installs the window keymap built from `bindings` (replacing the previous one).
     pub fn set_keymap(&self, bindings: &[KeyBindingSpec], tx: &mut Tx) -> Result<(), PatchError> {
         tx.set_keymap(build_keymap(bindings)?);
@@ -423,6 +430,11 @@ impl EmbedHandle {
         self.update(move |state, tx| state.apply_patch(&patch, tx));
     }
 
+    /// ROSAS: like [`EmbedHandle::apply_patch`], animated (see [`HostCommand::PatchAnimated`]).
+    pub fn apply_patch_animated(&self, patch: Patch) {
+        self.update(move |state, tx| state.apply_ops_animated(&patch.ops, tx));
+    }
+
     /// Replaces the set of nodes watched for [`EmbedEvent::LayoutRect`] events.
     pub fn want_rects(&self, ids: impl IntoIterator<Item = NodeId>) {
         if self.is_mounted() {
@@ -512,6 +524,7 @@ impl EmbedHandle {
         match cmd {
             HostCommand::ReplaceTree { tree } => self.replace_tree(tree),
             HostCommand::Patch { ops } => self.apply_patch(Patch { ops }),
+            HostCommand::PatchAnimated { ops } => self.apply_patch_animated(Patch { ops }),
             HostCommand::WantRects { ids } => self.want_rects(ids),
             HostCommand::Focus { id, ring } => self.focus(id, ring),
             HostCommand::Blur => self.blur(),

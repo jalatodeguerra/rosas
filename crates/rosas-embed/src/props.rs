@@ -2,8 +2,8 @@
 //! finite-float sanitization / patch-application helpers.
 
 use crate::types::{
-    ClipMode, ColorSpec, CursorKind, InputModeKind, ItemsAlign, Justify, Limits, PatchError,
-    RoleKind, ScrollMode, TextAlign,
+    ClipMode, ColorSpec, CursorKind, InputModeKind, ItemsAlign, Justify, Limits, MotionSpec,
+    PatchError, RoleKind, ScrollMode, TextAlign, TransitionSpec,
 };
 /// Three-state change wrapper for partial property patches ([`PropsPatch`]).
 ///
@@ -169,6 +169,16 @@ pub struct NodeProps {
     pub actions: Vec<String>,
     pub focusable: Option<bool>,
     pub disabled: bool,
+
+    // ── Motion (ROSAS) ───────────────────────────────────────────────────────
+    /// ROSAS: the spring this node's own size, position and colour changes ride
+    /// (`El::motion`). Set with `Create`/`SetProps`/`ReplaceTree`; a `PatchProps` cannot change it.
+    pub motion: Option<MotionSpec>,
+    /// ROSAS: how this node enters and leaves (`El::transition`). Same restriction.
+    pub transition: Option<TransitionSpec>,
+    /// ROSAS: land every change inside this node at once (`El::instant_changes`). Same
+    /// restriction.
+    pub instant: bool,
 
     // ── Accessibility & test hooks ───────────────────────────────────────────
     pub label: Option<String>,
@@ -461,7 +471,35 @@ pub(crate) fn sanitize_props(src: &NodeProps) -> NodeProps {
     out.corners = out.corners.and_then(clean_quad);
     out.opacity = out.opacity.and_then(clean_f32).map(|o| o.clamp(0.0, 1.0));
     out.clip = out.clip.and_then(clean_clip);
+    out.motion = out.motion.and_then(clean_motion);
+    out.transition = out.transition.and_then(clean_transition);
     out
+}
+
+/// A spring Rune accepts: duration 0 (no motion) or 0.01..=5 s, bounce in (-0.95, 0.95).
+fn clean_motion(m: MotionSpec) -> Option<MotionSpec> {
+    let duration = clean_f32(m.duration)?;
+    let bounce = clean_f32(m.bounce)?.clamp(-0.95, 0.95);
+    Some(MotionSpec {
+        duration: if duration < 0.01 {
+            0.0
+        } else {
+            duration.min(5.0)
+        },
+        bounce,
+    })
+}
+
+fn clean_transition(t: TransitionSpec) -> Option<TransitionSpec> {
+    let opt = |v: Option<f32>| v.and_then(clean_f32);
+    Some(TransitionSpec {
+        scale: opt(t.scale).map(|s| s.clamp(0.0, 1.0)),
+        x: opt(t.x),
+        y: opt(t.y),
+        duration: opt(t.duration).map(|d| d.clamp(0.01, 5.0)),
+        bounce: opt(t.bounce).map(|b| b.clamp(-0.95, 0.95)),
+        ..t
+    })
 }
 
 #[inline]

@@ -701,3 +701,105 @@ following the selection and a dialog blocking the keys; list view keys; Ctrl+S a
 theme; boards, prompts and column menu; deleting a column and a board; a damaged file, a stale counter
 and an empty board; a 200-card board that scrolls and drags; a burst of events rendered once.
 The headless driver needed nothing new beyond `start_with` (arguments, environment, clock).
+
+
+# M5 notes (speed and animation)
+
+## Speed: numbers
+
+Release build, same noisy 4-core box, headless, the 200-card board (2,571 nodes), `cargo test --release -p
+rosas-run --test board -- --ignored --nocapture board_timing` (three runs, range shown). "Rune" is
+`Headless::rune_frames`: the frames Rune ran for the interaction (layout; 1.5 to 1.8 ms each, about two per step).
+
+| What | M4 | M5 |
+|---|---|---|
+| Colibri per render, build / resolve / diff+encode (a drag frame) | 7 / 6 / 7 ms | 0.3 / 0.7 / 0.3 ms |
+| one hover move | 27 ms | 6.4-6.6 ms |
+| one keystroke in the search box | 28 ms | 13.0-13.7 ms |
+| **one frame of a drag** | **29 ms** | **6.2-6.6 ms** (of which Rune's frames about 3.6) |
+| open the detail panel | 33 ms | 9.1-9.8 ms |
+| switch to the list view | 54 ms | 53-55 ms (unchanged: 200 rows are new nodes) |
+| list scroll step | 19 ms | 16-17 ms |
+| first render of 200 cards + settle | 215 ms | 190-200 ms |
+
+Targets met: drag and hover under 8 ms, search under 16 ms. The headless driver also stopped sleeping 1 ms per
+spin (`settle`: 50 microseconds), which was about 2 ms of every measured interaction of M4's numbers; with M4's driver the
+M5 drag frame reads about 8 ms. A render with nothing changed in the cards costs Colibri about 1.3 ms in total.
+
+## Speed: design
+
+Profiling first (`ROSAS_PROFILE=1` prints build / resolve / diff per render, Colibri side): of a 29 ms drag frame
+20 ms were Colibri (rebuilding, resolving and diffing all 2,571 nodes), 7 ms Rune. Rune already skips unchanged
+subtrees (its own memo on the store's `subtree_version`), so only the Colibri side needed work.
+
+- **`gui.memo(key, deps, build)`** stands for `build()`. `deps` is a string the caller computes cheaply (join the
+  inputs with `|`); `build` runs only if `deps` differs from the last render of this `key`, the theme object was
+  replaced, or a `cx.get_flag/get_num/get_str` the last build read has another value now (reads are tracked while a
+  memo builds, nested memos pass theirs up: hover and focus state of kit components inside a memo stays right with no
+  help from `deps`). Otherwise the resolved subtree of the last render is returned as the same object. `gui.memo_view(key, deps, view)` is the child-view form: the
+  child's `render` does not run when it is reused.
+- **Resolve** returns the cached object without walking it. **Diff**: `n == o` (class identity) returns at once, so a
+  reused subtree costs nothing. **Handlers**: `Surface` no longer clears its handler maps every render; a diffed node
+  takes its old entries out and puts its new ones in, a removed subtree takes its entries out (`unregister_tree`), so a
+  reused subtree, which is never walked, keeps its registrations. A full `replace_tree` still starts from empty maps.
+- **A reused object that has to be put under another parent** (a card dropped in another column; it is in the old
+  tree under its old ids) is copied (`copy_tree`) and the copy is created; the old object points to it (`fwd`) and
+  the cache follows that pointer, so this is independent of which column the diff visits first.
+- **Not cached**: a subtree that holds a controlled `input()` (its ack/value cannot be replayed) or opened an overlay
+  (`cx.overlay`); both are rebuilt every render. A memo inside a memo is rebuilt when the outer one is; entries not
+  rendered in a pass are swept.
+- **Board**: `card_memo` (deps: board id, `Ctl.rev` which `touch()` bumps, search-is-empty, today, and the card's own
+  hover/selected/open/dragging state only when it is the one) and `column_memo` (deps: the same, the search text, the
+  composer, the drag target if this column is the source or the target, and which card in it is hovered/selected/open).
+  The hover state moved from a `cx` flag per card to `Ctl.hover` so that a card's deps do not need a lookup per
+  card per render. `Ctl.shown` skips the match when the search is empty.
+- Not done: moving the drag ghost without a render. It costs a render of about 1.3 ms plus one `set_props`, and the
+  ghost is already the only thing in the patch (tests: `a_hover_and_a_drag_frame_patch_only_what_changed`), so
+  there was no reason to add a second path.
+
+## Animation: what Rune does, and what was found
+
+- Rune springs layout, size, colour and opacity changes, and fades nodes in and out by default. **A real window
+  only does that for a commit that input caused** (`motion_needs_cause`, enabled in the window runtime but not in
+  `HeadlessEmbed`, and there is no public switch). Rosa's patches reach Rune after the event, as a commit of
+  the host's own, so in a window they landed at once in M4 (the "nodes move over a few frames" of M4 gap 12 was the
+  headless runtime). Checked in a real window under Xvfb: the panel slides in (`board_m5_panel_sliding.png`).
+  Headless always animates, so tests cannot tell the two apart: they check which command was sent.
+- **`HostCommand::PatchAnimated`** (`{"cmd":"patch_animated"}`, ROSAS in rosas-embed): a patch applied with
+  `Tx::animated()`. `App.run` sends one when the render follows a press, hover, focus, key action or drag
+  (`moves_things`), or after `cx.animated()` (which `cx.after` calls, so toasts and tooltips animate out and in).
+  Typing, scroll and layout reports and a bare `notify` from a coroutine send a plain `patch` (instant).
+- **Props** (`NodeProps::motion`, `transition`, `instant`; same restriction as `actions`: set by create/`set_props`,
+  not by `patch_props`): `El::motion(Spring)`, `El::transition(Transition)` (none, fade, scale, offset, move, push,
+  slide, blur; optional spring duration and bounce, the exit 20 % shorter) and `El::instant_changes()`.
+- **Colibri API** (`rosas`): `.animate(.Snappy)` (Feel: Instant, Quick, Smooth, Snappy, Bouncy, Slow; `gui.spring(feel)`
+  gives the `Spring{duration, bounce}`; `.animate_spring(s)`), `.instant()`, `.transition(t)` with `gui.fade()`,
+  `no_transition()`, `scale_in(from)`, `offset_in(x, y)`, `slide_from(edge)`, `push_from(edge)`, `blur_in(sigma)` and
+  `.timed(duration, bounce)`, and `cx.animated()`. Reduce Motion is Rune's (travel and scale become a short fade);
+  Rosa's has no way to read the setting (no event for it).
+- **Kit**: switch thumb `.Snappy` (and a quick rail colour), popups and menus drop in 4 points with a fade, dialogs
+  fade the dim and grow the card from 96 %, tooltips fade, toasts rise 12 points (and fade out on the timer).
+  The switch's thumb has the key `<switch key>.thumb`.
+- **Board**: the panel slides in from the right, a card that is added or dropped in another column grows in from 96 %,
+  a card that moves inside its column glides (reorder is `set_children`, so nodes keep their ids and Rune's layout
+  spring moves them), the ghost is `.instant()` and `no_transition()`. Moving a card to another column is still a
+  create plus a remove (a fade and a grow), not a flight from the old place.
+
+## Tests
+
+`crates/rosas-run/tests/m5.rs` (16, deterministic, no real sleeping) and one in `board.rs`: unchanged rows are not
+rendered or diffed (one `set_text` for a shell change); handlers of reused rows fire across renders; memo rebuilds on
+deps, on window state it read, on a new theme; reorder of reused rows is one `set_children`; a reused row moved to
+another parent is created there and still works; hover and drag frames patch only what changed; springs reach Rune
+(mid-flight width, `.Instant` lands at once, `.Bouncy` overshoots); transitions scale in and out and `no_transition`;
+which renders are `patch_animated`; typing is not; Reduce Motion turns scale into a fade; switch, dialog, toast.
+`Headless` gained `presented`, `presented_node`, `reduce_motion`, `animated`, `rune_frames`. m3's two popup-position tests
+now let the popup arrive (`animate(0.5)`), as the drop-in is a spring.
+
+## Gaps
+
+- No public way to enable Rune's "motion needs a cause" in `HeadlessEmbed`, so headless cannot reproduce a window.
+- No flight (FLIP) of a node to another parent; no group opacity; Reduce Motion is not readable from Colibri.
+- `memo` deps are strings built by hand; forgetting an input shows stale content (a debugging aid would help: a
+  `ROSAS_MEMO_CHECK` that rebuilds and compares).
+- Memo entries are keyed by one window-wide namespace; a memo in a memo is rebuilt with its parent.

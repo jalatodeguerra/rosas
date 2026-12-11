@@ -9,6 +9,24 @@
 
 import json
 
+// A spring (Rune's `Spring::new(duration, bounce)`); a duration of 0 is "no motion".
+pub struct MotionSpec {
+    pub duration: float
+    pub bounce: float = 0.0
+}
+
+// A presence transition (see rune-embed's `TransitionSpec`): `kind` is "none", "fade", "scale",
+// "offset", "move", "push", "slide" or "blur".
+pub struct TransitionSpec {
+    pub kind: str
+    @skip_none pub scale: float? = none
+    @skip_none pub x: float? = none
+    @skip_none pub y: float? = none
+    @skip_none pub edge: str? = none
+    @skip_none pub duration: float? = none
+    @skip_none pub bounce: float? = none
+}
+
 pub struct Props {
     @skip_none w: float? = none
     @skip_none h: float? = none
@@ -80,6 +98,9 @@ pub struct Props {
     @skip_none on_scroll: bool? = none
     @skip_none want_rect: bool? = none
     @skip_none actions: List[str]? = none
+    @skip_none motion: MotionSpec? = none
+    @skip_none transition: TransitionSpec? = none
+    @skip_none instant: bool? = none
 }
 
 // One property a builder set, in the order it was set. An element holds a list of these
@@ -155,6 +176,9 @@ pub enum Prop {
     OnScroll
     WantRect
     Action(str)
+    Motion(MotionSpec)
+    Presence(TransitionSpec)
+    Instant
 }
 
 pub fn to_props(st: List[Prop]) -> Props {
@@ -375,6 +399,15 @@ pub fn to_props(st: List[Prop]) -> Props {
                     p.actions = some([v])
                 }
             }
+            Motion(v) => {
+                p.motion = some(v)
+            }
+            Presence(v) => {
+                p.transition = some(v)
+            }
+            Instant => {
+                p.instant = some(true)
+            }
         }
     }
     return p
@@ -547,9 +580,9 @@ pub fn op_remove(id: int) -> str {
 }
 
 // One `patch` command: all ops of a render in a single line (applied in order, one frame).
-pub fn patch_line(ops: List[str]) -> str {
+pub fn patch_line(ops: List[str], animated: bool) -> str {
     let b = StrBuilder()
-    b.push(r#"{"cmd":"patch","ops":["#)
+    b.push(if animated { r#"{"cmd":"patch_animated","ops":["# } else { r#"{"cmd":"patch","ops":["# })
     let mut first = true
     for o in ops {
         if !first {

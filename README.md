@@ -29,7 +29,7 @@ fn main() {
 }
 ```
 
-## Status: M4 (the board app)
+## Status: M5 (speed and animation)
 
 Not a released library yet; the API will change. [SPIKE-NOTES.md](SPIKE-NOTES.md) has the
 measurements and the Colibri/Rune gaps found (M0 to M4 sections).
@@ -126,6 +126,18 @@ cargo run -p rosas-run -- --size 1400x900 apps/board --data ./my-boards   # anot
 - `rosas-run` now passes what follows the program path to it as `os.args()`, and grants `fs` and
   `os` (no network); `--script PATH` runs a program that opens no window.
 
+M5 adds subtree reuse and animation (SPIKE-NOTES.md, "M5 notes"):
+
+- **`gui.memo(key, deps, fn() -> El)`** builds a subtree only when `deps` (a string you compute) or the window state
+  it read changes; otherwise the diff skips it and its handlers stay registered. `gui.memo_view(key, deps, view)`
+  does the same for a child view. The board's cards and columns use it: a drag frame on 200 cards went from 29 ms to
+  about 6 ms. `ROSAS_PROFILE=1` prints build / resolve / diff per render.
+- **Animation**: `.animate(.Snappy)` (a spring for the element's own size, position, colour), `.instant()`,
+  `.transition(gui.scale_in(0.96))` (and `fade`, `offset_in`, `slide_from`, `push_from`, `blur_in`,
+  `no_transition`) for how it enters and leaves, `cx.animated()` for a render caused by a timer. Renders that follow
+  a press, hover, key action or drag are animated by default; typing is not. Reduce Motion is Rune's. The kit's
+  popups, dialogs, tooltips, toasts and switch use it, and so does the board (panel slide, cards).
+
 Layout of the repository:
 
 - `crates/rosas-embed`: `rune-embed` at the pinned Rune rev plus the events above.
@@ -140,7 +152,7 @@ Layout of the repository:
   `examples/gallery/`: every kit component with a light/dark switch.
 - `bench/tree/`: a 2,000-node view, full render and one-node re-render, for timing.
   `bench/list/`: a 10,000-item list, whole against `gui.VirtualList`.
-- `crates/rosas-run/tests/`: headless tests (`board.rs`, `m3.rs`, `m2.rs`, `m1.rs`, `counter.rs`) and the small Colibri
+- `crates/rosas-run/tests/`: headless tests (`board.rs`, `m5.rs`, `m3.rs`, `m2.rs`, `m1.rs`, `counter.rs`) and the small Colibri
   programs they drive.
 
 ## Run it

@@ -1,0 +1,58 @@
+// Animation: springs on size changes, presence transitions, and commits a timer causes.
+import rosas as gui
+
+class Demo {
+    wide: bool = false
+    shown: bool = false
+    plain: bool = false
+    timed: bool = false
+    late: bool = false
+}
+
+impl gui.View for Demo {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let w = if self.wide { 260.0 } else { 100.0 }
+        let default_box = gui.stack().key("default").w(w).h(20.0).fill("#3366ff")
+        let instant_box = gui.stack().key("instant").w(w).h(20.0).fill("#3366ff").animate(.Instant)
+        let bouncy_box = gui.stack().key("bouncy").w(w).h(20.0).fill("#3366ff").animate(.Bouncy)
+        let col = gui.col().gap(8).pad(8).children([
+            gui.row().gap(8).children([
+                gui.button("grow").key("grow").on_press(cx.handler(self, fn(d: Demo) { d.wide = !d.wide })),
+                gui.button("show").key("show").on_press(cx.handler(self, fn(d: Demo) { d.shown = !d.shown })),
+                gui.button("plain").key("plain").on_press(cx.handler(self, fn(d: Demo) { d.plain = !d.plain })),
+                gui.button("after").key("after").on_press(cx.handler(self, fn(d: Demo) {
+                    cx.after(5.0, fn() {
+                        d.timed = !d.timed
+                    })
+                })),
+                gui.button("coroutine").key("coroutine").on_press(cx.handler(self, fn(d: Demo) {
+                    go fn() {
+                        wait(5.0)
+                        d.late = !d.late
+                        cx.notify()
+                    }()
+                })),
+            ]),
+            default_box,
+            instant_box,
+            bouncy_box,
+        ])
+        if self.shown {
+            col.child(gui.stack().key("scaled").w(120.0).h(40.0).fill("#00aa00").transition(gui.scale_in(0.8)))
+        }
+        if self.plain {
+            col.child(gui.stack().key("none").w(120.0).h(40.0).fill("#aa0000").transition(gui.no_transition()))
+        }
+        if self.timed {
+            col.child(gui.stack().key("timed").w(120.0).h(40.0).fill("#aaaa00"))
+        }
+        if self.late {
+            col.child(gui.stack().key("late").w(120.0).h(40.0).fill("#aa00aa"))
+        }
+        return col
+    }
+}
+
+fn main() {
+    gui.App.new().window("Anim", Demo {}).run()
+}

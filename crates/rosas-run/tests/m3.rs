@@ -174,6 +174,8 @@ fn the_select_popup_sits_under_its_trigger_in_the_top_layer() {
     let mut run = start();
     let trigger = run.rect("sel").unwrap();
     run.click_at("sel").unwrap();
+    // The popup drops in from 4 points above its place (a short spring): let it arrive.
+    run.animate(0.5).unwrap();
     let pop = run.rect("sel.pop").unwrap();
     assert!((pop[0] - trigger[0]).abs() < 1.0, "same left edge");
     assert!(
@@ -213,6 +215,7 @@ fn a_popup_menu_opens_at_a_point_and_esc_closes_it() {
     let mut run = start();
     run.click_at("ctx-open").unwrap();
     assert!(run.has("ctx.pop"));
+    run.animate(0.5).unwrap();
     let r = run.rect("ctx.pop").unwrap();
     assert!(
         (r[0] - 300.0).abs() < 1.0 && (r[1] - 100.0).abs() < 1.0,
