@@ -363,8 +363,14 @@ pub fn switch(cx: gui.Cx, label: str, on: bool, on_change: fn(bool)) -> gui.El {
         if dis {
             track_c = t.surface_active
         }
+        // The thumb glides from one end of the rail to the other on a spring with a touch of
+        // overshoot, and the rail changes colour as quickly.
         let thumb = gui.col().w(14.0).h(14.0).shrink(0.0).radius(7.0).fill(if dis { t.text_disabled } else { "#ffffff" })
-        let rail = gui.row().w(34.0).h(20.0).shrink(0.0).radius(10.0).fill(track_c)
+            .animate(.Snappy)
+        if e.key_str() != "" {
+            thumb.key("{e.key_str()}.thumb")
+        }
+        let rail = gui.row().w(34.0).h(20.0).shrink(0.0).radius(10.0).fill(track_c).animate(.Quick)
             .align("center").justify(if on { "end" } else { "start" }).px(3.0).child(thumb)
         e.gap(t.s2).align("center").cursor(if dis { "not_allowed" } else { "pointer" })
         e.role("switch").label(if label == "" { "switch" } else { label }).focusable(!dis).opt("activate", "1")
@@ -514,6 +520,8 @@ fn popup_list(cx: gui.Cx, key: str, labels: List[str], kinds: List[str], marked:
     // A click on a row that cannot be chosen (or a separator) must not fall through to the scrim
     // behind the popup, which would close it: the popup takes presses itself.
     pop.on_press(gui.Handler { run: fn() {} })
+    // It drops in from just above its place, fading, and leaves the same way.
+    pop.transition(gui.offset_in(0.0, -4.0).timed(0.16, 0.0))
     pop.on_action("ui.close", run_h(cx, close))
     pop.on_action("ui.down", run_h(cx, fn() {
         step(hi, 1)
@@ -557,7 +565,7 @@ fn popup_list(cx: gui.Cx, key: str, labels: List[str], kinds: List[str], marked:
         }
         pop.child(r)
     }
-    cx.overlay(scrim(cx, key, false, close))
+    cx.overlay(scrim(cx, key, false, close).transition(gui.no_transition()))
     cx.overlay(pop)
 }
 
@@ -905,8 +913,10 @@ pub fn dialog(cx: gui.Cx, key: str, open: bool, title: str, body: gui.El, footer
     card.child(footer.justify("end"))
     // The layer dims the window and is itself focusable, so that a click on it keeps the focus
     // inside the dialog (and Esc still reaches `on_close`).
+    // The dim fades in with the card, which grows from 96 % as it does.
+    card.transition(gui.scale_in(0.96).timed(0.22, 0.1))
     let layer = gui.col().key("{key}.layer").absolute(0.0, 0.0).w_full().h_full().fill(t.overlay)
-        .align("center").justify("center").focusable(true)
+        .align("center").justify("center").focusable(true).transition(gui.fade().timed(0.18, 0.0))
     layer.on_action("ui.close", run_h(cx, on_close))
     layer.child(card)
     cx.overlay(layer)
@@ -946,7 +956,7 @@ pub fn tooltip_after(cx: gui.Cx, target: gui.El, text: str, delay: float) -> gui
         let x = clamp_f(r.x + r.w / 2.0 - w / 2.0, 8.0, cx.window_w() - w - 8.0)
         let tip = gui.row().key("{id}.tip").absolute(x, r.y + r.h + 6.0).px(8.0).py(5.0).radius(t.r_sm)
             .fill(if t.dark { t.surface_active } else { "#1d1d22" }).border(1.0, t.border_strong)
-        tip.role("text").label(text)
+        tip.role("text").label(text).transition(gui.fade().timed(0.14, 0.0))
         tip.child(gui.text(text).size(t.t_sm).color(if t.dark { t.text } else { "#f4f4f6" }))
         cx.overlay(tip)
     }
@@ -1016,7 +1026,7 @@ impl Toasts {
             }
             let card = gui.row().key("toast-{id}").gap(t.s3).align("center").fill(t.raised).radius(t.r_md)
                 .border(1.0, t.border_strong)
-            card.role("status").label(it.text)
+            card.role("status").label(it.text).transition(gui.offset_in(0.0, 12.0).timed(0.25, 0.1))
             card.child(gui.col().w(4.0).h_full().min_h(36.0).shrink(0.0).fill(bar).radius(2.0).ml(8.0))
             card.child(gui.text(it.text).size(t.t_md).color(t.text).grow(1.0).py(10.0).wrap_text())
             let close = gui.row().key("toast-{id}-x").w(24.0).h(24.0).mr(8.0).shrink(0.0).align("center").justify("center")

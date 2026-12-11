@@ -223,5 +223,6 @@ pub fn panel(cx: gui.Cx, c: state.Ctl) -> gui.El? {
     p.role("dialog").label("Card {b.key_of(id)}")
     p.child(head)
     p.child(gui.scroll().key("panel-body").grow(1.0).shrink(1.0).min_h(0.0).child(body))
-    return some(gui.row().key("panel-wrap").h_full().shrink(0.0).children([ui.vdivider(cx), p]))
+    // The panel slides in from the right edge (and the board's width eases to make room).
+    return some(gui.row().key("panel-wrap").h_full().shrink(0.0).transition(gui.slide_from("trailing").timed(0.3, 0.0)).children([ui.vdivider(cx), p]))
 }

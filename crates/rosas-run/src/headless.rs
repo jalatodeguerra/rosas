@@ -18,13 +18,25 @@ use rune::{Env, Key, KeyEvent, Mods};
 use crate::HostOptions;
 use crate::native::{Backend, Counters, Incoming, Sent, Sink};
 
+/// What Rune draws for a node ([`Headless::presented`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Presented {
+    pub rect: [f32; 4],
+    pub opacity: f32,
+    pub scale: f32,
+}
+
 pub struct Headless {
     vm: Vm,
     embed: Rc<RefCell<HeadlessEmbed>>,
     sent: Rc<std::cell::Cell<usize>>,
     log: Rc<RefCell<Vec<Sent>>>,
+    animated: Rc<RefCell<Vec<bool>>>,
     counters: Arc<Counters>,
     done: bool,
+    /// Time spent in Rune's frames (layout, motion) run by `settle`, and how many.
+    frame_time: Duration,
+    frames: u32,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -63,6 +75,7 @@ impl Headless {
         );
         let sent = Rc::clone(&backend.sent);
         let log = Rc::clone(&backend.log);
+        let animated = Rc::clone(&backend.animated);
         let mut vm = crate::load_vm_deferred(path, backend, options).map_err(|e| e.to_string())?;
         vm.start_entry().map_err(|e| e.to_string())?;
         Ok(Headless {
@@ -70,8 +83,11 @@ impl Headless {
             embed,
             sent,
             log,
+            animated,
             counters,
             done: false,
+            frame_time: Duration::ZERO,
+            frames: 0,
         })
     }
 
@@ -86,9 +102,22 @@ impl Headless {
         self.log.borrow().clone()
     }
 
+    /// For each command of [`Headless::commands`]: was it sent as a `patch_animated` (a patch
+    /// the program wants animated although no input of Rune's caused it)?
+    pub fn animated(&self) -> Vec<bool> {
+        self.animated.borrow().clone()
+    }
+
     /// Forgets the commands recorded so far (so a test can look at what one step sent).
     pub fn clear_commands(&self) {
         self.log.borrow_mut().clear();
+        self.animated.borrow_mut().clear();
+    }
+
+    /// How many Rune frames `settle` has run, and the time they took (for timing tests: Rune's
+    /// share of an interaction, as against the program's).
+    pub fn rune_frames(&self) -> (u32, Duration) {
+        (self.frames, self.frame_time)
     }
 
     /// One scheduler step. Returns `true` once the program has ended.
@@ -121,7 +150,9 @@ impl Headless {
             if start.elapsed() > TIMEOUT {
                 return Err(format!("timed out waiting for {what}"));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            // The program's waits run on pool threads: give them the processor (a short sleep,
+            // not a spin: tests run in parallel on few cores).
+            std::thread::sleep(Duration::from_micros(50));
         }
         Ok(())
     }
@@ -229,7 +260,10 @@ impl Headless {
         loop {
             let before = (self.sent(), self.counters.incoming.load(Ordering::SeqCst));
             // A 60 Hz frame: Rune hands a paste to the focused field a frame after the key.
+            let t = Instant::now();
             self.embed.borrow_mut().frame(1.0 / 60.0);
+            self.frame_time += t.elapsed();
+            self.frames += 1;
             self.until("the program to handle its events", |h| {
                 h.counters.caught_up()
             })?;
@@ -317,6 +351,39 @@ impl Headless {
         let mut embed = self.embed.borrow_mut();
         embed.frame(0.0);
         embed.node_rect(id)
+    }
+
+    /// Turns the system's Reduce Motion setting on or off for this window: transitions that
+    /// travel or scale become short fades.
+    pub fn reduce_motion(&mut self, on: bool) {
+        self.embed
+            .borrow_mut()
+            .runtime_mut()
+            .set_system_reduced_motion(on);
+    }
+
+    /// What Rune draws for the node with this key as of the last frame: its rectangle
+    /// `[x, y, w, h]` (mid-flight while a spring runs), its effective opacity (ancestors
+    /// included) and effective scale. `None` when it is not mounted.
+    pub fn presented(&mut self, key: &str) -> Option<Presented> {
+        let id = self.node_by_key(key)?;
+        self.presented_node(id)
+    }
+
+    /// Like [`Headless::presented`] for a node id; also for a node the program has removed
+    /// while Rune still shows it leaving.
+    pub fn presented_node(&mut self, id: NodeId) -> Option<Presented> {
+        let embed = self.embed.borrow();
+        let rt = embed.runtime();
+        let (rect, opacity) = rt.presented(&id.element_key())?;
+        let scale = rt
+            .presented_pose(&id.element_key())
+            .map_or(1.0, |p| p.scale());
+        Some(Presented {
+            rect,
+            opacity,
+            scale,
+        })
     }
 
     /// Clicks the middle of the node with this key with the pointer (focus, caret placement),
@@ -418,6 +485,11 @@ impl Headless {
     }
 
     /// Whether the retained tree has a node with this key.
+    /// The Rune node id of the node with this key.
+    pub fn node(&self, key: &str) -> Option<NodeId> {
+        self.node_by_key(key)
+    }
+
     pub fn has(&self, key: &str) -> bool {
         self.node_by_key(key).is_some()
     }

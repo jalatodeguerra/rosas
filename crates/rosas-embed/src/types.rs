@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use rune::{Align, Color, Cursor, InputMode};
+use rune::{Align, Color, Cursor, Edge, InputMode};
 
 use crate::props::{NodeProps, PropsPatch};
 
@@ -181,6 +181,54 @@ wire_enum! {
         Toolbar = "toolbar", Status = "status", Alert = "alert", Separator = "separator",
         None = "none",
     }
+}
+
+wire_enum! {
+    /// ROSAS: the shape of a presence [`TransitionSpec`].
+    TransitionKind { None, Fade, Scale, Offset, Move, Push, Slide, Blur }
+}
+
+wire_enum! {
+    /// ROSAS: an edge of a node, for `move` and `push` transitions (`leading` is the left in LTR).
+    EdgeKind => to_rune() -> Edge { Leading, Trailing, Top, Bottom }
+}
+
+/// ROSAS: a spring in Rune's terms (`rune::Spring::new(duration, bounce)`): the perceptual
+/// `duration` in seconds and a `bounce` in `(-1, 1)` (0 settles without overshoot). A `duration`
+/// of 0 is `Spring::NONE`: the change lands in the frame it starts. Set as
+/// [`NodeProps::motion`], the spring the node's own size, position and colour changes ride.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+pub struct MotionSpec {
+    pub duration: f32,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub bounce: f32,
+}
+
+/// ROSAS: how a node enters (is mounted by a patch) and leaves (is removed by one), as
+/// `rune::Transition`. `kind`: `none` (shows and goes at once), `fade`, `scale` (from `scale`,
+/// default 0.92, about the centre, with a fade), `offset` (from `(x, y)` points), `move` (in from
+/// and out to `edge` by the node's own size), `push` (in from `edge`, out the opposite one, with a
+/// fade), `slide` (in from the leading edge, out through the trailing one), `blur`. `duration`
+/// and `bounce`, when given, replace the default springs (the exit runs shorter than the enter).
+/// Rune plays a presence transition only in a commit that input caused or that the host marked
+/// [`HostCommand::PatchAnimated`], and under Reduce Motion replaces travel with a short fade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+pub struct TransitionSpec {
+    pub kind: TransitionKind,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub scale: Option<f32>,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub x: Option<f32>,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub y: Option<f32>,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub edge: Option<EdgeKind>,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub duration: Option<f32>,
+    #[cfg_attr(feature = "json", serde(default))]
+    pub bounce: Option<f32>,
 }
 
 /// Recursive full-tree snapshot used for initial mounts or full-tree replacement.
@@ -509,6 +557,13 @@ pub enum HostCommand {
         tree: TreeSpec,
     },
     Patch {
+        ops: Vec<TreeOp>,
+    },
+    /// ROSAS: like [`HostCommand::Patch`], but the commit is animated even though no input in
+    /// the window caused it (a timer or a coroutine of the host did): nodes it mounts and
+    /// removes play their transitions and size and position changes ride their springs
+    /// (`Tx::animated`). A plain `Patch` of such a commit lands at once.
+    PatchAnimated {
         ops: Vec<TreeOp>,
     },
     WantRects {

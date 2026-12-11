@@ -62,6 +62,10 @@ pub class Ctl {
     menu_y: float = 0.0
     toasts: ui.Toasts = ui.Toasts.new()
     gen: int = 0
+    // Counts changes to the board's data (`touch`); what a memoized card depends on.
+    rev: int = 0
+    // The card under the pointer (0: none).
+    hover: int = 0
     dirty: bool = false
     sort_key: str = "key"
     sort_desc: bool = false
@@ -109,6 +113,7 @@ impl Ctl {
 
     // Something in the board changed: save it once the user pauses for 0.6 s.
     pub fn touch(self) {
+        self.rev += 1
         self.dirty = true
         self.gen += 1
         let g = self.gen
@@ -379,7 +384,7 @@ impl Ctl {
 
     // ---- what is on screen ----
 
-    pub fn shown(self, c: model.Card) -> bool => self.board().matches(c, self.search)
+    pub fn shown(self, c: model.Card) -> bool => self.search == "" || self.board().matches(c, self.search)
 
     // The ids of the cards the board view shows, column by column, top to bottom.
     pub fn visible_ids(self) -> List[int] {

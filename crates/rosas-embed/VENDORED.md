@@ -40,7 +40,12 @@ Search for `ROSAS` in the sources for each spot.
    nothing. The memo now uses `embed:<id>` itself (the `NodeId::memo_key` helper is gone). The
    upstream test `counter_press_and_incremental_text_patch` had never passed at this rev; its
    "no commit on click" assertion is relaxed to "at most one" in `host_tests.rs`.
-7. **Build.** The `wasm` module and the wasm-only dependencies are dropped (the `wasm` feature
+7. **Motion.** `NodeProps::motion` (`El::motion`, a spring by duration and bounce), `transition`
+   (`El::transition`: none, fade, scale, offset, move, push, slide, blur, optional springs) and `instant`
+   (`El::instant_changes`); `HostCommand::PatchAnimated` (a patch applied with `Tx::animated()`, for host
+   commits that no input of the window caused, which a real window otherwise lands at once). Types
+   `MotionSpec`, `TransitionSpec`, `TransitionKind`, `EdgeKind`; values are clamped in `sanitize_props`.
+8. **Build.** The `wasm` module and the wasm-only dependencies are dropped (the `wasm` feature
    stays declared and empty so the `cfg`s still compile); workspace lints are inlined.
 
 ## Updating

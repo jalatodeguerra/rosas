@@ -16,6 +16,8 @@
 // (`cx.overlay`), small named state for components (`cx.get_flag` ...) and `cx.after`.
 
 import json
+import os
+import time
 import rosas_native
 import wire
 
@@ -105,6 +107,11 @@ pub class El {
     controlled: bool = false
     recipe: fn(El)? = none
     opts: Map[str, str]? = none
+    // A `gui.memo(..)` element: how to build the subtree, and when the last one is still good.
+    memo: Memo? = none
+    // Set when a diff had to copy this (reused) element to put it somewhere else: the copy is
+    // the one that is in the tree now (see `resolve_memo`).
+    fwd: El? = none
 }
 
 pub fn col() -> El => El { kind: "col" }
@@ -176,6 +183,26 @@ pub fn view(v: View) -> El => El { kind: "view", view: some(v) }
 // wins over the component's defaults) and its handlers win too. The kit's controls are made
 // this way; see `rosas-kit`.
 pub fn component(kind: str, build: fn(El)) -> El => El { kind: kind, recipe: some(build) }
+
+// Subtree reuse. `memo(key, deps, build)` stands for `build()`, but `build` only runs when `deps`
+// differs from what it was the last time this `key` was rendered (or the theme was replaced).
+// Otherwise the element tree the last run made is used again as it is: it is not built or
+// resolved again, the diff skips it (same object), and its handlers stay registered. `key` names
+// the cache entry and becomes the key of the element: it must be unique in the window. `deps`
+// is any text that changes whenever what `build` shows would (join the inputs with `|`).
+//
+// What `build` reads that `deps` does not mention goes stale, and so do the handlers it made, if
+// they captured something that changes: capture objects (the view, `cx`), not copies of values.
+// A subtree that has a controlled `input()`, or opens an overlay (`cx.overlay`, popups, tooltips),
+// is rebuilt on every render instead (its typed text and its layers cannot be replayed).
+pub fn memo(key: str, deps: str, build: fn() -> El) -> El {
+    return El { kind: "memo", key: some(key), memo: some(Memo { deps: deps, build: build }) }
+}
+
+// A child view that is rendered only when `deps` changes (see `memo`).
+pub fn memo_view(key: str, deps: str, v: View) -> El {
+    return memo(key, deps, fn() -> El => view(v))
+}
 
 // A pressable box with a label: the first control of the kit that will come later.
 pub fn button(label: str) -> El {
@@ -639,6 +666,118 @@ impl El {
         self.st.push(.TestId(id))
         return self
     }
+
+    // ---- motion ----
+    //
+    // Rune animates what changes between two renders: a node that moves or resizes glides to its
+    // new place on a spring, colours and opacity blend, a node that appears or goes away fades.
+    // That is on by default (for changes the user's input caused, or `cx.animated()` asks for).
+    // These calls tune it for one element.
+
+    // The spring this element's own size, position, colour and opacity changes ride:
+    // `.animate(.Snappy)`. `.Instant` lands them at once.
+    pub fn animate(self, feel: Feel) -> El => self.animate_spring(spring(feel))
+
+    // The same with a spring of your own (see `Spring`).
+    pub fn animate_spring(self, s: Spring) -> El {
+        self.st.push(.Motion(wire.MotionSpec { duration: s.duration, bounce: s.bounce }))
+        return self
+    }
+
+    // Everything inside this element changes at once (no springs, no fades): a drag ghost that
+    // must stay under the pointer.
+    pub fn instant(self) -> El {
+        self.st.push(.Instant)
+        return self
+    }
+
+    // How this element enters (when a render adds it) and leaves (when one removes it):
+    // `.transition(gui.scale_in(0.94))`. Without it Rune fades it in and out.
+    pub fn transition(self, t: Transition) -> El {
+        let spec = wire.TransitionSpec { kind: t.kind, scale: t.scale, x: t.x, y: t.y, edge: t.edge, duration: t.duration, bounce: t.bounce }
+        self.st.push(.Presence(spec))
+        return self
+    }
+}
+
+// The feels of `spring`: Rune's springs by name.
+pub enum Feel {
+    Instant
+    Quick
+    Smooth
+    Snappy
+    Bouncy
+    Slow
+}
+
+// A spring as Rune takes it: the perceptual `duration` in seconds and a `bounce` in -1..1 (0
+// settles without overshoot).
+pub struct Spring {
+    pub duration: float
+    pub bounce: float = 0.0
+}
+
+// A named spring: `Quick` 0.18 s, `Smooth` 0.3 s, `Snappy` 0.3 s with a little overshoot,
+// `Bouncy` 0.45 s with more, `Slow` 0.55 s, `Instant` none.
+pub fn spring(feel: Feel) -> Spring {
+    return match feel {
+        Instant => Spring { duration: 0.0 }
+        Quick => Spring { duration: 0.18 }
+        Smooth => Spring { duration: 0.3 }
+        Snappy => Spring { duration: 0.3, bounce: 0.15 }
+        Bouncy => Spring { duration: 0.45, bounce: 0.3 }
+        Slow => Spring { duration: 0.55 }
+    }
+}
+
+// How an element enters and leaves (see `El.transition`). The constructors below set `kind` and
+// what it needs; `timed` replaces the springs.
+pub struct Transition {
+    pub kind: str
+    pub scale: float? = none
+    pub x: float? = none
+    pub y: float? = none
+    pub edge: str? = none
+    pub duration: float? = none
+    pub bounce: float? = none
+}
+
+impl Transition {
+    // The enter takes `duration` seconds (the exit a fifth less) with this `bounce`.
+    pub fn timed(self, duration: float, bounce: float) -> Transition {
+        let mut t = self
+        t.duration = some(duration)
+        t.bounce = some(bounce)
+        return t
+    }
+}
+
+// Fade (what Rune does when nothing is said).
+pub fn fade() -> Transition => Transition { kind: "fade" }
+
+// No transition: the element shows and goes in the frame the render changes it.
+pub fn no_transition() -> Transition => Transition { kind: "none" }
+
+// Grows from `from` (0..1, 0.94 is subtle) about its centre, with a fade, and shrinks back.
+pub fn scale_in(from: float) -> Transition => Transition { kind: "scale", scale: some(from) }
+
+// Moves in from `(x, y)` points away and back out to it, fading as it goes.
+pub fn offset_in(x: float, y: float) -> Transition => Transition { kind: "offset", x: some(x), y: some(y) }
+
+// Slides in from an edge ("leading", "trailing", "top" or "bottom") by its own size, and out
+// through it.
+pub fn slide_from(edge: str) -> Transition => Transition { kind: "move", edge: some(edge) }
+
+// Slides in from an edge and out through the opposite one, fading.
+pub fn push_from(edge: str) -> Transition => Transition { kind: "push", edge: some(edge) }
+
+// Fades with a blur of `sigma` points.
+pub fn blur_in(sigma: float) -> Transition => Transition { kind: "blur", scale: some(sigma) }
+
+// What a `memo` element holds until it is resolved.
+pub struct Memo {
+    pub deps: str
+    pub build: fn() -> El
 }
 
 // ---- the view tree ----
@@ -667,6 +806,36 @@ pub class UiState {
     nums: Map[str, float] = Map[str, float]()
     strs: Map[str, str] = Map[str, str]()
     layers: List[El] = []
+    // `memo` results by key, and what to know about them (see `resolve_memo`).
+    memos: Map[str, MemoEntry] = Map[str, MemoEntry]()
+    // While a memo is built, what it read with `get_flag`/`get_num`/`get_str` (see `Read`).
+    tracking: int = 0
+    reads: List[Read] = []
+    // `cx.animated()` was called since the last render.
+    animate: bool = false
+    renders: int = 0
+    touched: int = 0
+    builds: int = 0
+    reused: int = 0
+}
+
+// One read of the window's small state while a memo was built: `kind` 0 is a flag (`val` "1" or
+// "0"), 1 a number, 2 a string (`val` is its text, or "-" when it was not set). A memo is built
+// again when one of these has another value, so kit components that show hover or focus from
+// that state stay right inside a memo without the caller listing it in `deps`.
+pub struct Read {
+    pub kind: int
+    pub name: str
+    pub val: str
+}
+
+// The last result of a memo: the resolved subtree and the inputs it was made from.
+pub class MemoEntry {
+    deps: str
+    theme: Theme
+    el: El
+    reads: List[Read]
+    seen: int = 0
 }
 
 impl Cx {
@@ -811,10 +980,16 @@ impl Cx {
     // Small named state that outlives a render. The setters re-render only when the value
     // changes (call them from handlers); `put_*` store without re-rendering (for use inside
     // `render` or a component's `build`).
-    pub fn get_flag(self, name: str) -> bool => self.ui.flags.get(name) or false
+    pub fn get_flag(self, name: str) -> bool {
+        let v = self.ui.flags.get(name) or false
+        if self.ui.tracking > 0 {
+            self.ui.reads.push(Read { kind: 0, name: name, val: if v { "1" } else { "0" } })
+        }
+        return v
+    }
 
     pub fn set_flag(self, name: str, v: bool) {
-        if self.get_flag(name) != v {
+        if (self.ui.flags.get(name) or false) != v {
             self.ui.flags[name] = v
             self.notify()
         }
@@ -824,7 +999,13 @@ impl Cx {
         self.ui.flags[name] = v
     }
 
-    pub fn get_num(self, name: str, default: float) -> float => self.ui.nums.get(name) or default
+    pub fn get_num(self, name: str, default: float) -> float {
+        let v = self.ui.nums.get(name)
+        if self.ui.tracking > 0 {
+            self.ui.reads.push(Read { kind: 1, name: name, val: if let some(x) = v { "{x}" } else { "-" } })
+        }
+        return v or default
+    }
 
     pub fn set_num(self, name: str, v: float) {
         if let some(c) = self.ui.nums.get(name) {
@@ -840,7 +1021,13 @@ impl Cx {
         self.ui.nums[name] = v
     }
 
-    pub fn get_str(self, name: str, default: str) -> str => self.ui.strs.get(name) or default
+    pub fn get_str(self, name: str, default: str) -> str {
+        let v = self.ui.strs.get(name)
+        if self.ui.tracking > 0 {
+            self.ui.reads.push(Read { kind: 2, name: name, val: if let some(x) = v { x } else { "-" } })
+        }
+        return v or default
+    }
 
     pub fn set_str(self, name: str, v: str) {
         if let some(c) = self.ui.strs.get(name) {
@@ -874,8 +1061,16 @@ impl Cx {
         go fn() {
             wait(secs)
             f()
+            me.animated()
             me.notify()
         }()
+    }
+
+    // The next render is animated even though no input caused it (a timer or a coroutine
+    // changed the state): what it adds fades or slides in, what it removes goes out, and what
+    // moves glides. Without this Rune lands such a render at once. Call it before `notify`.
+    pub fn animated(self) {
+        self.ui.animate = true
     }
 
     // Handlers with the value a control reports (they re-render, like `handler`).
@@ -967,6 +1162,9 @@ pub struct PendingCmd {
 // Replaces every `gui.view(v)` element by what `v` renders (recursively), so the tree that is
 // diffed has plain elements only. The rendered root takes the key of the `view` element, if any.
 fn resolve(e: El, cx: Cx) -> El {
+    if let some(m) = e.memo {
+        return resolve_memo(e, m, cx)
+    }
     expand(e)
     if let some(v) = e.view {
         let child_cx = Cx { parent: some(cx), surface: cx.surface, ui: cx.ui }
@@ -980,6 +1178,118 @@ fn resolve(e: El, cx: Cx) -> El {
         e.children[i] = resolve(e.children[i], cx)
     }
     return e
+}
+
+// A `memo` element: the subtree of the last render when `deps` and the theme are the same,
+// else a new one from `build`.
+fn resolve_memo(e: El, m: Memo, cx: Cx) -> El {
+    let ui = cx.ui
+    let key = e.key or ""
+    if let some(ent) = ui.memos.get(key) {
+        if ent.deps == m.deps && ent.theme == ui.theme && reads_same(ui, ent.reads) {
+            if ui.tracking > 0 {
+                for x in ent.reads {
+                    ui.reads.push(x)
+                }
+            }
+            if ent.seen != ui.renders {
+                ent.seen = ui.renders
+                ui.touched += 1
+            }
+            // If the diff had to copy it (it moved to another parent), the copy is the live one.
+            let mut r = ent.el
+            while let some(f) = r.fwd {
+                r = f
+            }
+            ent.el = r
+            ui.reused += 1
+            return r
+        }
+    }
+    ui.builds += 1
+    let layers = ui.layers.len()
+    let build = m.build
+    let outer = ui.reads
+    ui.reads = []
+    ui.tracking += 1
+    let r = resolve(build(), cx)
+    ui.tracking -= 1
+    let mine = ui.reads
+    ui.reads = outer
+    if ui.tracking > 0 {
+        for x in mine {
+            ui.reads.push(x)
+        }
+    }
+    if let some(k) = e.key {
+        r.key = some(k)
+    }
+    if ui.layers.len() > layers || has_input(r) {
+        // It opened overlays or holds a controlled input, which a reuse would lose: do not keep it.
+        ui.memos.remove(key)
+        return r
+    }
+    if let some(ent) = ui.memos.get(key) {
+        if ent.seen != ui.renders {
+            ui.touched += 1
+        }
+        ent.deps = m.deps
+        ent.theme = ui.theme
+        ent.el = r
+        ent.reads = mine
+        ent.seen = ui.renders
+    } else {
+        ui.memos[key] = MemoEntry { deps: m.deps, theme: ui.theme, el: r, reads: mine, seen: ui.renders }
+        ui.touched += 1
+    }
+    return r
+}
+
+// Do the flags, numbers and strings a memo read still have the values it saw?
+fn reads_same(ui: UiState, reads: List[Read]) -> bool {
+    for x in reads {
+        if x.kind == 0 {
+            if (if ui.flags.get(x.name) or false { "1" } else { "0" }) != x.val {
+                return false
+            }
+        } else if x.kind == 1 {
+            let v = ui.nums.get(x.name)
+            if (if let some(n) = v { "{n}" } else { "-" }) != x.val {
+                return false
+            }
+        } else {
+            let v = ui.strs.get(x.name)
+            if (if let some(n) = v { n } else { "-" }) != x.val {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn has_input(e: El) -> bool {
+    if e.controlled {
+        return true
+    }
+    for c in e.children {
+        if has_input(c) {
+            return true
+        }
+    }
+    return false
+}
+
+// Forgets the memos nothing rendered this time (their parent went away).
+fn sweep(ui: UiState) {
+    if ui.memos.len() > ui.touched {
+        let keep = Map[str, MemoEntry]()
+        for (k, ent) in ui.memos {
+            if ent.seen == ui.renders {
+                keep[k] = ent
+            }
+        }
+        ui.memos = keep
+    }
 }
 
 // Runs the recipe of a component element (`component`): what it makes goes first, what the
@@ -1065,6 +1375,8 @@ pub class Surface {
     next_id: int = 1
     ops: List[str] = []
     full: bool = false
+    // The next patch is marked animated (`cx.animated()`): see `Cx.animated`.
+    animate: bool = false
     press: Map[int, fn()] = Map[int, fn()]()
     hover: Map[int, fn(bool)] = Map[int, fn(bool)]()
     input: Map[int, fn(str)] = Map[int, fn(str)]()
@@ -1097,6 +1409,21 @@ impl Surface {
             return find_in(o, key)
         }
         return none
+    }
+
+    // The handlers are kept from one update to the next (a reused subtree is not walked, so it
+    // keeps its own): a node that is diffed or removed takes its entries out, a node that is
+    // diffed or created puts its entries in.
+    fn clear_handlers(self) {
+        self.press.clear()
+        self.hover.clear()
+        self.input.clear()
+        self.submit.clear()
+        self.focus.clear()
+        self.drag.clear()
+        self.scrolled.clear()
+        self.laid.clear()
+        self.act.clear()
     }
 
     // The lines for the commands queued by `cx.focus`, `cx.scroll_to`, ... (and forgets them).
@@ -1203,15 +1530,6 @@ impl Surface {
     // time (or when the root's kind changed), then a `patch` with only the differences, or `none`
     // when nothing changed. `root` must have no `view` elements left (see `App.run`).
     pub fn update(self, root: El) -> str? {
-        self.press.clear()
-        self.hover.clear()
-        self.input.clear()
-        self.submit.clear()
-        self.focus.clear()
-        self.drag.clear()
-        self.scrolled.clear()
-        self.laid.clear()
-        self.act.clear()
         self.ops = []
         root.st.push(.WFull)
         root.st.push(.HFull)
@@ -1221,13 +1539,14 @@ impl Surface {
                 self.full = false
                 diff_node(root, o, self)
                 if self.ops.len() > 0 {
-                    line = some(wire.patch_line(self.ops))
+                    line = some(wire.patch_line(self.ops, self.animate))
                 }
                 self.old = some(root)
                 return line
             }
         }
         self.full = true
+        self.clear_handlers()
         assign(root, self)
         self.old = some(root)
         return some(wire.tree_line(to_node(root)))
@@ -1246,6 +1565,70 @@ fn find_in(e: El, key: str) -> int? {
         }
     }
     return none
+}
+
+// Takes the handlers of `e` (not its children) out of the surface.
+fn unregister(e: El, s: Surface) {
+    let id = e.id
+    if let some(_) = e.press {
+        s.press.remove(id)
+    }
+    if let some(_) = e.hover {
+        s.hover.remove(id)
+    }
+    if let some(_) = e.input {
+        s.input.remove(id)
+    }
+    if let some(_) = e.submit {
+        s.submit.remove(id)
+    }
+    if let some(_) = e.focus {
+        s.focus.remove(id)
+    }
+    if let some(_) = e.drag {
+        s.drag.remove(id)
+    }
+    if let some(_) = e.scrolled {
+        s.scrolled.remove(id)
+    }
+    if let some(_) = e.laid {
+        s.laid.remove(id)
+    }
+    if let some(l) = e.acts {
+        for a in l {
+            s.act.remove("{id}:{a.name}")
+        }
+    }
+}
+
+// The same for a whole subtree that leaves the tree.
+fn unregister_tree(e: El, s: Surface) {
+    if e.handlers {
+        unregister(e, s)
+    }
+    for c in e.children {
+        unregister_tree(c, s)
+    }
+}
+
+// A copy of a subtree that is already in the tree (a reused one that moved to another parent),
+// without node ids: it is created again. The old object points to it (`fwd`).
+fn copy_tree(e: El) -> El {
+    let c = e.clone()
+    let st: List[wire.Prop] = []
+    for p in e.st {
+        st.push(p)
+    }
+    c.st = st
+    let kids: List[El] = []
+    for k in e.children {
+        kids.push(copy_tree(k))
+    }
+    c.children = kids
+    c.id = 0
+    c.fwd = none
+    e.fwd = some(c)
+    return c
 }
 
 fn register(e: El, s: Surface) {
@@ -1334,7 +1717,14 @@ fn diff_node(n: El, o: El, s: Surface) {
 
 // The same, for nodes already known to have the same kind and key.
 fn diff_same(n: El, o: El, s: Surface) {
+    if n == o {
+        // The same object: a reused subtree, nothing changed in it and its handlers are in place.
+        return
+    }
     n.id = o.id
+    if o.handlers {
+        unregister(o, s)
+    }
     register(n, s)
     if n.st != o.st {
         if n.kind == "text" && only_text_differs(n.st, o.st) {
@@ -1434,13 +1824,20 @@ fn diff_children(n: El, o: El, s: Surface) {
             }
             last = j
         } else {
-            create_subtree(c, s)
+            let mut c2 = c
+            if c.id != 0 {
+                // A reused subtree that is in the tree already, somewhere else.
+                c2 = copy_tree(c)
+                n.children[i] = c2
+            }
+            create_subtree(c2, s)
             fresh.push(i)
         }
-        ids.push(c.id)
+        ids.push(news[i].id)
     }
     for j in 0..olds.len() {
         if !used[j] {
+            unregister_tree(olds[j], s)
             s.ops.push(wire.op_remove(olds[j].id))
         }
     }
@@ -1491,6 +1888,8 @@ impl App {
         let root = self.root.expect("App.window was not called")
         let surface = Surface.new()
         let cx = Cx { surface: some(surface) }
+        // `ROSAS_PROFILE=1`: print where each render's time went (Colibri's side only).
+        let profile = os.env("ROSAS_PROFILE") != none
         let mut themed = false
         if let some(t) = self.th {
             themed = true
@@ -1505,7 +1904,12 @@ impl App {
             if cx.dirty {
                 cx.dirty = false
                 cx.ui.layers = []
-                let tree = resolve(root.render(cx), cx)
+                cx.ui.renders += 1
+                cx.ui.touched = 0
+                let t0 = if profile { time.monotonic() } else { 0 }
+                let built = root.render(cx)
+                let t1 = if profile { time.monotonic() } else { 0 }
+                let tree = resolve(built, cx)
                 // Popups, dialogs and toasts made while rendering go on top (resolving one may
                 // make more).
                 let mut li = 0
@@ -1513,6 +1917,8 @@ impl App {
                     tree.child(resolve(cx.ui.layers[li], cx))
                     li += 1
                 }
+                sweep(cx.ui)
+                let t2 = if profile { time.monotonic() } else { 0 }
                 // The window size, for popups that must stay on screen (`cx.window_w()`).
                 if let none = tree.laid {
                     tree.on_layout(fn(r: Rect) {
@@ -1527,7 +1933,14 @@ impl App {
                         tree.st.push(p)
                     }
                 }
-                if let some(line) = surface.update(tree) {
+                surface.animate = cx.ui.animate
+                cx.ui.animate = false
+                let upd = surface.update(tree)
+                if profile {
+                    let t3 = time.monotonic()
+                    print("rosas: render build {ms_of(t1 - t0)} resolve {ms_of(t2 - t1)} diff {ms_of(t3 - t2)} (memos so far: {cx.ui.reused} reused, {cx.ui.builds} built)")
+                }
+                if let some(line) = upd {
                     rosas_native.send(line) or |e| {
                         print("rosas: Rune refused an update: {e}")
                         if surface.was_full() {
@@ -1552,6 +1965,9 @@ impl App {
                 break
             }
             surface.handle(ev)
+            if moves_things(ev.kind) {
+                cx.ui.animate = true
+            }
             // Whatever else is already queued (a burst of pointer moves while the last render
             // was running) is handled before the next render: one render per burst, not per event.
             let mut more = 0
@@ -1570,13 +1986,30 @@ impl App {
                     break
                 }
                 surface.handle(ev2)
+                if moves_things(ev2.kind) {
+                    cx.ui.animate = true
+                }
             }
             if closed {
                 break
             }
+            if !cx.dirty {
+                cx.ui.animate = false
+            }
         }
     }
 }
+
+// Does an event of this kind make the render it causes animated? A window's Rune lands changes
+// that no input caused at once, and the host's patches arrive after the input, so the host says
+// which ones count: presses, hovers, focus, key actions and drags do; typing (a field's text
+// changes and what it filters would animate on every key), scroll and layout reports and
+// wake-ups do not (`cx.animated()` asks for one by hand).
+fn moves_things(kind: str) -> bool {
+    return kind == "press" || kind == "hover" || kind == "focus" || kind == "action" || kind == "drag" || kind == "double_press"
+}
+
+fn ms_of(ns: int) -> str => "{float(ns) / 1000000.0:.2} ms"
 
 fn send_line(line: str) -> bool {
     rosas_native.send(line) or |e| {

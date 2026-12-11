@@ -1,0 +1,105 @@
+// Subtree reuse: `memo`, `memo_view`, and what the diff does with a reused subtree.
+//
+// Six rows (child views) sit in two columns, "left" and "right". Each row counts how often its
+// `render` ran. Each row shows its count (`#n`) in its title, so a test can read them. Buttons change the shell's
+// own state (`bump`), one row's data (`edit`), the theme, a flag a memo read, or move a row.
+import rosas as gui
+
+class Row {
+    id: int
+    title: str
+    renders: int = 0
+    hits: int = 0
+}
+
+class Shell {
+    rows: List[Row] = []
+    left: List[int] = [0, 1, 2]
+    right: List[int] = [3, 4, 5]
+    vers: List[int] = [0, 0, 0, 0, 0, 0]
+    bumps: int = 0
+    hits: int = 0
+    flag_builds: int = 0
+    dark: bool = false
+}
+
+// A row's content: a text with its title and a button whose handler counts a hit in the shell.
+class RowView {
+    row: Row
+    shell: Shell
+}
+
+impl gui.View for RowView {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let row = self.row
+        let shell = self.shell
+        row.renders += 1
+        return gui.row().gap(4).children([
+            gui.text("{row.title} #{row.renders}").key("title-{row.id}"),
+            gui.button("hit").key("hit-{row.id}").on_press(cx.handler(shell, fn(s: Shell) {
+                s.hits += 1
+                row.hits += 1
+            })),
+        ])
+    }
+}
+
+impl gui.View for Shell {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        if self.rows.len() == 0 {
+            for i in 0..6 {
+                self.rows.push(Row { id: i, title: "row {i}" })
+            }
+        }
+        let make = fn(ids: List[int]) -> List[gui.El] {
+            let out: List[gui.El] = []
+            for i in ids {
+                let row = self.rows[i]
+                out.push(gui.memo_view("row-{i}", "{self.vers[i]}", RowView { row: row, shell: self }).key("row-{i}"))
+            }
+            return out
+        }
+        // A memo that reads the window's flag: it must be rebuilt when the flag changes, with
+        // constant `deps`.
+        let flagged = gui.memo("flagged", "const", fn() -> gui.El {
+            self.flag_builds += 1
+            return gui.text("flag={cx.get_flag("f")} builds={self.flag_builds}").key("flag-text")
+        })
+        return gui.col().gap(6).pad(8).children([
+            gui.text("bumps={self.bumps} hits={self.hits}").key("status"),
+            flagged,
+            gui.row().gap(6).children([
+                gui.button("bump").key("bump").on_press(cx.handler(self, fn(s: Shell) {
+                    s.bumps += 1
+                })),
+                gui.button("edit").key("edit").on_press(cx.handler(self, fn(s: Shell) {
+                    s.rows[1].title = "row 1 edited"
+                    s.vers[1] += 1
+                })),
+                gui.button("flag").key("flag").on_press(cx.handler(self, fn(s: Shell) {
+                    cx.set_flag("f", !cx.get_flag("f"))
+                })),
+                gui.button("theme").key("theme").on_press(cx.handler(self, fn(s: Shell) {
+                    s.dark = !s.dark
+                    cx.set_theme(if s.dark { gui.Theme.dark() } else { gui.Theme.light() })
+                })),
+                gui.button("move").key("move").on_press(cx.handler(self, fn(s: Shell) {
+                    // Row 0 goes from the left column to the end of the right one.
+                    s.left.remove(0)
+                    s.right.push(0)
+                })),
+                gui.button("reverse").key("reverse").on_press(cx.handler(self, fn(s: Shell) {
+                    s.left.reverse()
+                })),
+            ]),
+            gui.row().gap(20).children([
+                gui.col().key("left").gap(4).children(make(self.left)),
+                gui.col().key("right").gap(4).children(make(self.right)),
+            ]),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Memo", Shell {}).run()
+}

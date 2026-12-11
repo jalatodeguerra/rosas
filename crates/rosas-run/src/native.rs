@@ -84,6 +84,10 @@ fn summarize(cmd: &HostCommand) -> Sent {
             cmd: "patch".into(),
             ops: ops.iter().map(op_name).collect(),
         },
+        HostCommand::PatchAnimated { ops } => Sent {
+            cmd: "patch".into(),
+            ops: ops.iter().map(op_name).collect(),
+        },
         _ => Sent {
             cmd: "other".into(),
             ops: Vec::new(),
@@ -111,6 +115,8 @@ pub struct Backend {
     pub sent: Rc<Cell<usize>>,
     /// What the headless sink received, in order (empty for a window).
     pub log: Rc<RefCell<Vec<Sent>>>,
+    /// For each entry of `log`: was it a `patch_animated`?
+    pub animated: Rc<RefCell<Vec<bool>>>,
     closed: Rc<Cell<bool>>,
     /// Event bookkeeping (see [`Counters`]); the sender of `events` must call `incoming += 1`.
     pub counters: Arc<Counters>,
@@ -132,6 +138,7 @@ impl Backend {
             wake: tx,
             sent: Rc::new(Cell::new(0)),
             log: Rc::new(RefCell::new(Vec::new())),
+            animated: Rc::new(RefCell::new(Vec::new())),
             closed: Rc::new(Cell::new(false)),
         }
     }
@@ -148,6 +155,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         wake,
         sent,
         log,
+        animated,
         closed,
         counters,
     } = backend;
@@ -160,8 +168,10 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
             Sink::Window(handle) => rosas_embed::dispatch_ndjson_line(handle, &line).map(|_| ()),
             Sink::Headless(embed) => rosas_embed::parse_command_json(line.trim()).and_then(|cmd| {
                 let summary = summarize(&cmd);
+                let was_animated = matches!(cmd, HostCommand::PatchAnimated { .. });
                 embed.borrow_mut().dispatch(cmd)?;
                 log.borrow_mut().push(summary);
+                animated.borrow_mut().push(was_animated);
                 Ok(())
             }),
         };

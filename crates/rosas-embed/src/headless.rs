@@ -70,6 +70,23 @@ impl HeadlessEmbed {
         self.apply_ops(&patch.ops)
     }
 
+    /// ROSAS: [`HeadlessEmbed::apply_ops`] for a commit the host wants animated.
+    pub fn apply_ops_animated(&mut self, ops: &[TreeOp]) -> Result<bool, PatchError> {
+        let mut out = Ok(false);
+        self.rt
+            .update_if(|state, tx| match state.apply_ops_animated(ops, tx) {
+                Ok(changed) => {
+                    out = Ok(changed);
+                    changed
+                }
+                Err(err) => {
+                    out = Err(err);
+                    false
+                }
+            });
+        out
+    }
+
     /// Applies a slice of incremental [`TreeOp`]s and flushes any imperative `Tx` commands.
     pub fn apply_ops(&mut self, ops: &[TreeOp]) -> Result<bool, PatchError> {
         let mut out = Ok(false);
@@ -161,6 +178,10 @@ impl HeadlessEmbed {
             }
             HostCommand::Patch { ops } => {
                 self.apply_ops(&ops)?;
+                Ok(true)
+            }
+            HostCommand::PatchAnimated { ops } => {
+                self.apply_ops_animated(&ops)?;
                 Ok(true)
             }
             HostCommand::WantRects { ids } => {
