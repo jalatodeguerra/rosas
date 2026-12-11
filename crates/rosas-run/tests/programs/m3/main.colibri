@@ -1,0 +1,109 @@
+// Every kit component with its state in a status line, for the behaviour tests.
+import rosas as gui
+import rosas_kit as ui
+
+class T {
+    checked: bool = false
+    on: bool = false
+    sel: int = 0
+    tab: int = 0
+    pick: int = 0
+    split: float = 120.0
+    dlg: bool = false
+    name: str = ""
+    log: str = "-"
+    toasts: ui.Toasts = ui.Toasts.new()
+    ctx: bool = false
+    dark: bool = false
+    pink: bool = false
+}
+
+impl T {
+    fn apply(self, cx: gui.Cx) {
+        let mut th = if self.dark { gui.Theme.dark() } else { gui.Theme.light() }
+        if self.pink {
+            th = th.with_accent("#d6336c")
+        }
+        cx.set_theme(th)
+    }
+}
+
+impl gui.View for T {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let status = "checked={self.checked} on={self.on} sel={self.sel} tab={self.tab} pick={self.pick} split={int(self.split)} dlg={self.dlg} toasts={self.toasts.count()} log={self.log}"
+        ui.dialog(cx, "dlg", self.dlg, "Sure?", gui.text("body"), gui.row().children([
+            ui.button(cx, "OK").key("ok").on_press(cx.handler(self, fn(t: T) {
+                t.dlg = false
+                t.log = "ok"
+            })),
+        ]), cx.handler(self, fn(t: T) {
+            t.dlg = false
+            t.log = "closed"
+        }).run)
+        ui.popup_menu(cx, "ctx", self.ctx, 300.0, 100.0, [ui.menu_item("Copy", fn() {
+            self.log = "copy"
+        })], cx.handler(self, fn(t: T) {
+            t.ctx = false
+        }).run)
+        self.toasts.layer(cx)
+        return gui.col().key("root").gap(8).pad(16).align("start").children([
+            gui.text(status).key("status"),
+            ui.button(cx, "Primary").primary().key("btn").on_press(cx.handler(self, fn(t: T) {
+                t.log = "pressed"
+            })),
+            ui.button(cx, "Off").disabled().key("btn-off").on_press(cx.handler(self, fn(t: T) {
+                t.log = "disabled pressed"
+            })),
+            ui.checkbox(cx, "Check me", self.checked, cx.bool_handler(self, fn(t: T, v: bool) {
+                t.checked = v
+            })).key("cb"),
+            ui.switch(cx, "Switch", self.on, cx.bool_handler(self, fn(t: T, v: bool) {
+                t.on = v
+            })).key("sw"),
+            ui.text_field(cx, "Name", self.name, cx.input_handler(self, fn(t: T, v: str) {
+                t.name = v
+            })).key("name").error(if self.name == "x" { "bad" } else { "" }),
+            ui.select(cx, ["Alpha", "Beta", "Gamma"], self.sel, cx.int_handler(self, fn(t: T, i: int) {
+                t.sel = i
+            })).key("sel").w(160.0),
+            ui.menu(cx, "Menu", [ui.menu_item("One", fn() {
+                self.log = "one"
+            }), ui.menu_danger("Two", fn() {
+                self.log = "two"
+            })]).key("menu"),
+            ui.tabs(cx, ["A", "B", "C"], self.tab, cx.int_handler(self, fn(t: T, i: int) {
+                t.tab = i
+            })).key("tabs"),
+            ui.list(cx, ["one", "two", "three", "four"], self.pick, cx.int_handler(self, fn(t: T, i: int) {
+                t.pick = i
+            })).key("list").h(100.0).w(200.0),
+            ui.split(cx, gui.text("left"), gui.text("right"), self.split, cx.float_handler(self, fn(t: T, w: float) {
+                t.split = w
+            })).key("split").w(400.0).h(60.0),
+            ui.tooltip(cx, ui.button(cx, "Tip").key("tipbtn"), "A tip"),
+            ui.button(cx, "Open").key("open").on_press(cx.handler(self, fn(t: T) {
+                t.dlg = true
+            })),
+            ui.button(cx, "Toast").key("toast").on_press(cx.handler(self, fn(t: T) {
+                t.toasts.show(cx, "Saved", "success", 3.0)
+            })),
+            gui.row().gap(8).children([
+                ui.button(cx, "Dark").key("theme-dark").on_press(cx.handler(self, fn(t: T) {
+                    t.dark = !t.dark
+                    t.apply(cx)
+                })),
+                ui.button(cx, "Pink").key("theme-pink").on_press(cx.handler(self, fn(t: T) {
+                    t.pink = !t.pink
+                    t.apply(cx)
+                })),
+            ]),
+            ui.button(cx, "Ctx").key("ctx-open").on_press(cx.handler(self, fn(t: T) {
+                t.ctx = true
+            })),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("M3", T {}).theme(gui.Theme.light()).keymap(ui.keymap([])).run()
+}

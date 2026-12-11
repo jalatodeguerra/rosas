@@ -12,6 +12,7 @@ fn main() -> ExitCode {
     let mut texts = false;
     let mut presses = Vec::new();
     let mut path: Option<PathBuf> = None;
+    let mut size = (640.0f32, 480.0f32);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
@@ -20,6 +21,16 @@ fn main() -> ExitCode {
                 Some(key) => presses.push(key),
                 None => return usage("--press needs a key"),
             },
+            "--size" => {
+                let parsed = args.next().and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                });
+                match parsed {
+                    Some(s) => size = s,
+                    None => return usage("--size needs WIDTHxHEIGHT"),
+                }
+            }
             "-h" | "--help" => return usage(""),
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
             _ => return usage(&format!("unexpected argument `{arg}`")),
@@ -31,7 +42,7 @@ fn main() -> ExitCode {
     let result = if headless {
         run_headless(&path, texts, &presses)
     } else {
-        rosas_run::window::run(&path, "Rosa's")
+        rosas_run::window::run_sized(&path, "Rosa's", size)
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -46,7 +57,7 @@ fn usage(problem: &str) -> ExitCode {
     if !problem.is_empty() {
         eprintln!("rosas-run: {problem}");
     }
-    eprintln!("usage: rosas-run [--headless [--texts] [--press KEY]...] PATH");
+    eprintln!("usage: rosas-run [--size WxH] [--headless [--texts] [--press KEY]...] PATH");
     ExitCode::from(2)
 }
 

@@ -1,0 +1,1042 @@
+// Rosa's kit: the components of the library, written in Colibri on the core elements.
+//
+//     import rosas as gui
+import str
+//     import rosas_kit as ui
+//
+// Every component is an `El` (a recipe, see `gui.component`), so the core builder calls work on
+// it (`.key()`, `.w()`, `.grow()`, `.disabled()`, `.on_press()`), and the kit adds a few more
+// (`.primary()`, `.sm()`, `.error("..")`). Colours, spacing and radii come from `cx.theme()`.
+//
+// Controlled, like the core inputs: the app owns the value (`checked`, `selected`, `size`, `open`)
+// and passes a handler that gets the new one. The small transient state (hover, an open menu,
+// a tooltip timer, the focus a dialog returns to) is kept by the kit in the window's `Cx`, under
+// the component's `.key()`, so give every interactive component a key. Without a key a component
+// still works, it just has no hover feedback.
+//
+// Popups, dialogs, tooltips and toasts are drawn in the window's top layer (`cx.overlay`), and
+// Esc / arrow keys reach them through the window keymap: use `ui.keymap([..])` for the app's.
+
+import rosas as gui
+
+// ---- small helpers ----
+
+fn opt_or(e: gui.El, name: str, default: str) -> str {
+    let v = e.get_opt(name)
+    if v == "" {
+        return default
+    }
+    return v
+}
+
+fn run_h(cx: gui.Cx, f: fn()) -> gui.Handler {
+    return gui.Handler {
+        run: fn() {
+            f()
+            cx.notify()
+        }
+    }
+}
+
+// Whether the pointer is over component `key`; installs the hover handler on `e` (not when
+// disabled or without a key) and remembers the key as the last focused one for dialogs.
+fn track(cx: gui.Cx, e: gui.El) -> bool {
+    let key = e.key_str()
+    if key == "" || e.is_disabled() {
+        return false
+    }
+    let id = "h:{key}"
+    e.on_hover(fn(h: bool) {
+        cx.set_flag(id, h)
+    })
+    e.on_focus(fn(f: bool) {
+        if f {
+            cx.put_str("focus.last", key)
+        }
+    })
+    return cx.get_flag(id)
+}
+
+// Remembers where an element was laid out, under `id`.
+fn track_rect(cx: gui.Cx, e: gui.El, id: str) {
+    e.on_layout(fn(r: gui.Rect) {
+        cx.set_num("{id}.x", r.x)
+        cx.set_num("{id}.y", r.y)
+        cx.set_num("{id}.w", r.w)
+        cx.set_num("{id}.h", r.h)
+    })
+}
+
+fn rect_of(cx: gui.Cx, id: str) -> gui.Rect {
+    return gui.Rect {
+        x: cx.get_num("{id}.x", 0.0)
+        y: cx.get_num("{id}.y", 0.0)
+        w: cx.get_num("{id}.w", 0.0)
+        h: cx.get_num("{id}.h", 0.0)
+    }
+}
+
+fn clamp_f(v: float, lo: float, hi: float) -> float {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn clamp_i(v: int, lo: int, hi: int) -> int {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+// Where a popup of size (w, h) goes under an anchor: below it, flipped above when it would run
+// off the bottom, kept inside the window sideways.
+fn popup_at(cx: gui.Cx, a: gui.Rect, w: float, h: float) -> gui.Rect {
+    let mut y = a.y + a.h + 4.0
+    if y + h + 8.0 > cx.window_h() && a.y - h - 4.0 >= 0.0 {
+        y = a.y - h - 4.0
+    }
+    let x = clamp_f(a.x, 8.0, cx.window_w() - w - 8.0)
+    return gui.Rect { x: x, y: y, w: w, h: h }
+}
+
+// ---- options the kit adds to every element ----
+
+impl gui.El {
+    // Variants of a button or badge.
+    pub fn primary(self) -> gui.El => self.opt("variant", "primary")
+
+    pub fn secondary(self) -> gui.El => self.opt("variant", "secondary")
+
+    pub fn ghost(self) -> gui.El => self.opt("variant", "ghost")
+
+    pub fn danger(self) -> gui.El => self.opt("variant", "danger")
+
+    pub fn success(self) -> gui.El => self.opt("variant", "success")
+
+    pub fn warning(self) -> gui.El => self.opt("variant", "warning")
+
+    pub fn accent(self) -> gui.El => self.opt("variant", "accent")
+
+    pub fn neutral(self) -> gui.El => self.opt("variant", "neutral")
+
+    // Sizes of a button, avatar, field.
+    pub fn sm(self) -> gui.El => self.opt("size", "sm")
+
+    pub fn md(self) -> gui.El => self.opt("size", "md")
+
+    pub fn lg(self) -> gui.El => self.opt("size", "lg")
+
+    // A text field's error message (it also turns the border red) and help text.
+    pub fn error(self, message: str) -> gui.El => self.opt("error", message)
+
+    pub fn help(self, message: str) -> gui.El => self.opt("help", message)
+
+    // A text field's placeholder.
+    pub fn hint(self, text: str) -> gui.El => self.opt("hint", text)
+
+    // Dots instead of the text.
+    pub fn password(self) -> gui.El => self.opt("password", "1")
+
+    // The smallest size a split pane's first part may get (default 80).
+    pub fn min_size(self, v: float) -> gui.El => self.opt("min_size", "{v}")
+}
+
+// ---- text ----
+
+// Ordinary text in the theme's ink.
+pub fn text(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_md).color(cx.theme().text).wrap_text()
+
+// Secondary text, smaller and greyer.
+pub fn muted(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_sm).color(cx.theme().text_muted).wrap_text()
+
+pub fn heading(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_xl).weight(600).color(cx.theme().text)
+
+pub fn subheading(cx: gui.Cx, s: str) -> gui.El => gui.text(s).size(cx.theme().t_lg).weight(600).color(cx.theme().text)
+
+// A thin line: horizontal by default, `.vertical()`'s counterpart is `ui.vdivider`.
+pub fn divider(cx: gui.Cx) -> gui.El => gui.col().h(1.0).shrink(0.0).fill(cx.theme().border)
+
+pub fn vdivider(cx: gui.Cx) -> gui.El => gui.col().w(1.0).shrink(0.0).fill(cx.theme().border)
+
+// A bordered surface to group things on.
+pub fn card(cx: gui.Cx) -> gui.El {
+    let t = cx.theme()
+    return gui.col().gap(t.s3).pad(t.s4).fill(t.surface).radius(t.r_lg).border(1.0, t.border)
+}
+
+// ---- button ----
+
+// A button with a text label. Variants `.primary()`, `.secondary()` (default), `.ghost()`,
+// `.danger()`; sizes `.sm()`, `.md()` (default), `.lg()`; `.disabled()`.
+pub fn button(cx: gui.Cx, label: str) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        style_button(cx, e, label)
+    })
+}
+
+fn style_button(cx: gui.Cx, e: gui.El, label: str) {
+    let t = cx.theme()
+    let variant = opt_or(e, "variant", "secondary")
+    let size = opt_or(e, "size", "md")
+    let dis = e.is_disabled()
+    let open = cx.get_flag("o:{e.key_str()}")
+    let hov = track(cx, e) || open
+    let mut bg = t.surface
+    let mut fg = t.text
+    let mut bc = t.border_strong
+    if variant == "primary" {
+        bg = if hov { t.accent_hover } else { t.accent }
+        fg = t.text_on_accent
+        bc = bg
+    } else if variant == "danger" {
+        bg = if hov { t.danger_hover } else { t.danger }
+        fg = "#ffffff"
+        bc = bg
+    } else if variant == "ghost" {
+        bg = if hov { t.surface_hover } else { "#00000000" }
+        fg = if hov { t.text } else { t.text_muted }
+        bc = "#00000000"
+    } else if hov {
+        bg = t.surface_hover
+    }
+    if dis {
+        bg = if variant == "ghost" { "#00000000" } else { t.bg_disabled }
+        fg = t.text_disabled
+        bc = if variant == "ghost" { "#00000000" } else { t.border }
+    }
+    let h = if size == "sm" { t.h_sm } else if size == "lg" { t.h_lg } else { t.h_md }
+    let fs = if size == "sm" { t.t_sm } else if size == "lg" { t.t_lg } else { t.t_md }
+    let px = if size == "sm" { t.s3 } else if size == "lg" { t.s5 } else { t.s4 }
+    e.h(h).shrink(0.0).px(px).fill(bg).radius(t.r_md).border(1.0, bc)
+    e.align("center").justify("center").gap(6.0)
+    e.cursor(if dis { "not_allowed" } else { "pointer" })
+    e.role("button").label(label)
+    e.focusable(!dis)
+    e.opt("activate", "1")
+    e.child(gui.text(label).size(fs).weight(500).color(fg))
+}
+
+// ---- badge, avatar ----
+
+// A small label chip. `.neutral()` (default), `.accent()`, `.danger()`, `.success()`, `.warning()`.
+pub fn badge(cx: gui.Cx, label: str) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let variant = opt_or(e, "variant", "neutral")
+        let mut bg = t.surface_active
+        let mut fg = t.text_muted
+        if variant == "accent" {
+            bg = t.accent_soft
+            fg = t.accent_text
+        } else if variant == "danger" {
+            bg = t.danger_soft
+            fg = t.danger_text
+        } else if variant == "success" {
+            bg = t.success_soft
+            fg = t.success
+        } else if variant == "warning" {
+            bg = t.warning_soft
+            fg = t.warning
+        }
+        chip_style(e, t, bg, fg, label)
+    })
+}
+
+fn chip_style(e: gui.El, t: gui.Theme, bg: str, fg: str, label: str) {
+    e.h(20.0).shrink(0.0).px(8.0).fill(bg).radius(10.0).align("center").justify("center")
+    e.role("text").label(label)
+    e.child(gui.text(label).size(t.t_xs).weight(500).color(fg))
+}
+
+// A chip in a colour of the app's own (a board label): a tint of `color` behind text in `color`
+// (mixed toward the ink so it reads on the theme's surface).
+pub fn chip(cx: gui.Cx, label: str, color: str) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let bg = gui.mix(t.surface, color, if t.dark { 0.28 } else { 0.16 })
+        let fg = gui.mix(color, t.text, if t.dark { 0.35 } else { 0.45 })
+        chip_style(e, t, bg, fg, label)
+    })
+}
+
+fn initials(name: str) -> str {
+    let words = name.trim().split(" ")
+    let mut out = ""
+    let mut n = 0
+    for w in words {
+        if w.len() > 0 && (n == 0 || w == words[words.len() - 1]) {
+            for c in w.chars() {
+                out = "{out}{c}"
+                break
+            }
+            n += 1
+        }
+    }
+    return out.to_upper()
+}
+
+// A circle with the initials of `name` on a colour picked from the name.
+pub fn avatar(cx: gui.Cx, name: str) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let size = opt_or(e, "size", "md")
+        let d = if size == "sm" { 24.0 } else if size == "lg" { 40.0 } else { 32.0 }
+        let palette = ["#5e6ad2", "#2b8a5e", "#c2410c", "#a21caf", "#0e7490", "#b45309", "#be185d"]
+        let mut sum = 0
+        for b in name.bytes() {
+            sum += int(b)
+        }
+        let bg = palette[sum % palette.len()]
+        let fs = if size == "sm" { t.t_xs } else if size == "lg" { t.t_lg } else { t.t_sm }
+        e.w(d).h(d).shrink(0.0).radius(d / 2.0).fill(bg).align("center").justify("center")
+        e.role("text").label(name)
+        e.child(gui.text(initials(name)).size(fs).weight(600).color("#ffffff"))
+    })
+}
+
+// ---- checkbox, switch ----
+
+// A checkbox with a label. `checked` is the app's value; `on_change` gets the new one.
+pub fn checkbox(cx: gui.Cx, label: str, checked: bool, on_change: fn(bool)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let dis = e.is_disabled()
+        let hov = track(cx, e)
+        let mut bg = if checked { t.accent } else { t.surface }
+        let mut bc = if checked { t.accent } else if hov { t.text_faint } else { t.border_strong }
+        let mut fg = if checked { t.text_on_accent } else { t.text }
+        if dis {
+            bg = t.bg_disabled
+            bc = t.border
+            fg = t.text_disabled
+        }
+        let mark = gui.row().w(18.0).h(18.0).shrink(0.0).radius(t.r_sm).fill(bg).border(1.0, bc)
+            .align("center").justify("center")
+        if checked {
+            mark.child(gui.text("✓").size(12.0).weight(700).color(if dis { t.text_disabled } else { t.text_on_accent }))
+        }
+        e.gap(t.s2).align("center").cursor(if dis { "not_allowed" } else { "pointer" })
+        e.role("checkbox").label(label).focusable(!dis).opt("activate", "1")
+        e.child(mark)
+        e.child(gui.text(label).size(t.t_md).color(if dis { t.text_disabled } else { t.text }))
+        if !dis {
+            e.on_press(run_h(cx, fn() {
+                on_change(!checked)
+            }))
+        }
+    })
+}
+
+// A switch (on/off toggle) with an optional label (`""` for none).
+pub fn switch(cx: gui.Cx, label: str, on: bool, on_change: fn(bool)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let dis = e.is_disabled()
+        let hov = track(cx, e)
+        let mut track_c = if on { t.accent } else { t.border_strong }
+        if on && hov {
+            track_c = t.accent_hover
+        } else if !on && hov {
+            track_c = t.text_faint
+        }
+        if dis {
+            track_c = t.surface_active
+        }
+        let thumb = gui.col().w(14.0).h(14.0).shrink(0.0).radius(7.0).fill(if dis { t.text_disabled } else { "#ffffff" })
+        let rail = gui.row().w(34.0).h(20.0).shrink(0.0).radius(10.0).fill(track_c)
+            .align("center").justify(if on { "end" } else { "start" }).px(3.0).child(thumb)
+        e.gap(t.s2).align("center").cursor(if dis { "not_allowed" } else { "pointer" })
+        e.role("switch").label(if label == "" { "switch" } else { label }).focusable(!dis).opt("activate", "1")
+        e.child(rail)
+        if label != "" {
+            e.child(gui.text(label).size(t.t_md).color(if dis { t.text_disabled } else { t.text }))
+        }
+        if !dis {
+            e.on_press(run_h(cx, fn() {
+                on_change(!on)
+            }))
+        }
+    })
+}
+
+// ---- text fields ----
+
+// The key of the input inside a text field made with `.key(k)`: `cx.focus(ui.input_key(k))`.
+pub fn input_key(key: str) -> str => "{key}.input"
+
+fn field(cx: gui.Cx, label: str, value: str, on_input: fn(str), multi: bool) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let ik = input_key(key)
+        let dis = e.is_disabled()
+        let problem = e.get_opt("error")
+        let help = e.get_opt("help")
+        let focused = cx.get_flag("f:{ik}")
+        let hov = cx.get_flag("h:{ik}")
+        let mut bc = t.border_strong
+        if problem != "" {
+            bc = t.danger
+        } else if focused {
+            bc = t.focus_ring
+        } else if hov {
+            bc = t.text_faint
+        }
+        let inp = if multi { gui.textarea() } else { gui.input() }
+        inp.key(ik).value(value).on_input(on_input).label(if label == "" { "text" } else { label })
+        inp.fill(if dis { t.bg_disabled } else { t.surface }).radius(t.r_md).border(1.0, bc)
+        inp.color(if dis { t.text_disabled } else { t.text }).size(t.t_md).px(t.s3)
+        if multi {
+            inp.py(8.0).min_h(80.0)
+        } else {
+            inp.py(7.0)
+        }
+        let hint = e.get_opt("hint")
+        if hint != "" {
+            inp.placeholder(hint)
+        }
+        if e.get_opt("password") == "1" {
+            inp.secure()
+        }
+        if dis {
+            inp.read_only().focusable(false)
+        }
+        inp.on_focus(fn(f: bool) {
+            if f {
+                cx.put_str("focus.last", ik)
+            }
+            cx.set_flag("f:{ik}", f)
+        })
+        inp.on_hover(fn(h: bool) {
+            cx.set_flag("h:{ik}", h)
+        })
+        e.gap(6.0)
+        if label != "" {
+            e.child(gui.text(label).size(t.t_sm).weight(500).color(t.text))
+        }
+        e.child(inp)
+        if problem != "" {
+            e.child(gui.text(problem).size(t.t_sm).color(t.danger_text).key("{key}.error"))
+        } else if help != "" {
+            e.child(gui.text(help).size(t.t_sm).color(t.text_muted).key("{key}.help"))
+        }
+    })
+}
+
+// A single-line text field with a label above it and an optional `.error("..")` / `.help("..")`
+// line below. `.key(k)` names the field; the input inside has the key `ui.input_key(k)`.
+// `.hint("placeholder")`, `.password()`, `.disabled()`.
+pub fn text_field(cx: gui.Cx, label: str, value: str, on_input: fn(str)) -> gui.El {
+    return field(cx, label, value, on_input, false)
+}
+
+// The same, multi-line (Enter makes a new line).
+pub fn text_area(cx: gui.Cx, label: str, value: str, on_input: fn(str)) -> gui.El {
+    return field(cx, label, value, on_input, true)
+}
+
+// ---- popups: select, menu ----
+
+// The window-wide layer behind a popup: it takes the click that dismisses it and reports the
+// window size.
+fn scrim(cx: gui.Cx, key: str, dim: bool, on_close: fn()) -> gui.El {
+    let s = gui.stack().key("{key}.scrim").absolute(0.0, 0.0).w_full().h_full()
+        .on_press(run_h(cx, on_close))
+    if dim {
+        s.fill(cx.theme().overlay)
+    }
+    return s
+}
+
+pub struct MenuItem {
+    pub label: str
+    pub run: fn()
+    pub kind: str = "item"
+}
+
+// An item of a menu: its label and what it does.
+pub fn menu_item(label: str, run: fn()) -> MenuItem => MenuItem { label: label, run: run }
+
+// An item that is dangerous (drawn in the danger colour).
+pub fn menu_danger(label: str, run: fn()) -> MenuItem => MenuItem { label: label, run: run, kind: "danger" }
+
+// An item that is shown but cannot be chosen.
+pub fn menu_disabled(label: str) -> MenuItem => MenuItem { label: label, run: fn() {}, kind: "disabled" }
+
+// A line between groups of items.
+pub fn menu_separator() -> MenuItem => MenuItem { label: "", run: fn() {}, kind: "sep" }
+
+fn row_h() -> float => 28.0
+
+// The popup list shared by select and menus: a scrim, and a column of rows at (x, y) of width
+// `w`. Keyboard: the focused row moves with Up/Down (`ui.keymap`), Space/Enter chooses it, Esc
+// closes. `marked` is the row with a check mark (the selected option), `pick(i)` runs when row
+// `i` is chosen.
+fn popup_list(cx: gui.Cx, key: str, labels: List[str], kinds: List[str], marked: int, x: float, y: float, w: float, pick: fn(int), close: fn()) {
+    let t = cx.theme()
+    let n = labels.len()
+    let hi_id = "hi:{key}"
+    let hi = int(cx.get_num(hi_id, float(marked)))
+    // Moves the highlight (and the focus) to the next row in direction `d` that can be chosen.
+    let step = fn(from: int, d: int) {
+        let mut j = from + d
+        while j >= 0 && j < n && kinds[j] != "item" && kinds[j] != "danger" {
+            j += d
+        }
+        if j >= 0 && j < n {
+            cx.put_num(hi_id, float(j))
+            cx.focus("{key}.opt{j}")
+        }
+    }
+    let pop = gui.col().key("{key}.pop").absolute(x, y).w(w).pad(4.0).fill(t.raised).radius(t.r_md)
+        .border(1.0, t.border_strong).role("listbox")
+    pop.on_action("ui.close", run_h(cx, close))
+    pop.on_action("ui.down", run_h(cx, fn() {
+        step(hi, 1)
+    }))
+    pop.on_action("ui.up", run_h(cx, fn() {
+        step(hi, -1)
+    }))
+    for i in 0..n {
+        let kind = kinds[i]
+        if kind == "sep" {
+            pop.child(gui.col().key("{key}.opt{i}").h(1.0).shrink(0.0).fill(t.border).mt(4.0).mb(4.0))
+            continue
+        }
+        let live = kind == "item" || kind == "danger"
+        let lit = live && i == hi
+        let mut fg = if kind == "danger" { t.danger_text } else { t.text }
+        if !live {
+            fg = t.text_disabled
+        }
+        let r = gui.row().key("{key}.opt{i}").h(row_h()).shrink(0.0).px(8.0).gap(8.0).align("center").radius(t.r_sm)
+            .fill(if lit { t.surface_hover } else { "#00000000" })
+        r.role("option").label(labels[i]).focusable(live)
+        r.child(gui.text(labels[i]).size(t.t_md).color(fg).grow(1.0).truncate())
+        if i == marked {
+            r.child(gui.text("✓").size(t.t_sm).weight(700).color(t.accent_text))
+        }
+        if live {
+            r.cursor("pointer")
+            r.on_hover(fn(h: bool) {
+                if h {
+                    cx.set_num(hi_id, float(i))
+                }
+            })
+            let chosen = run_h(cx, fn() {
+                pick(i)
+            })
+            r.on_press(chosen)
+            r.on_action("ui.activate", chosen)
+        } else {
+            r.cursor("not_allowed")
+        }
+        pop.child(r)
+    }
+    cx.overlay(scrim(cx, key, false, close))
+    cx.overlay(pop)
+}
+
+fn popup_height(kinds: List[str]) -> float {
+    let mut h = 10.0
+    for k in kinds {
+        h += if k == "sep" { 9.0 } else { row_h() }
+    }
+    return h
+}
+
+// A drop-down: shows `options[selected]` (or the `.hint(..)` when `selected` is out of range)
+// and opens a list below (above, near the bottom of the window). Click or Enter/Space on the
+// trigger opens; Up/Down move; Enter/Space/click choose and call `on_change(index)`; Esc or a
+// click outside closes and returns the focus to the trigger.
+pub fn select(cx: gui.Cx, options: List[str], selected: int, on_change: fn(int)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let dis = e.is_disabled()
+        let open_id = "o:{key}"
+        let open = !dis && cx.get_flag(open_id)
+        let hov = track(cx, e)
+        let valid = selected >= 0 && selected < options.len()
+        let current = if valid { options[selected] } else { opt_or(e, "hint", "Select...") }
+        let mut bc = t.border_strong
+        if open {
+            bc = t.focus_ring
+        } else if hov {
+            bc = t.text_faint
+        }
+        e.h(t.h_md).px(t.s3).gap(8.0).align("center").fill(if dis { t.bg_disabled } else { t.surface })
+        e.radius(t.r_md).border(1.0, bc).cursor(if dis { "not_allowed" } else { "pointer" })
+        e.role("button").label(current).focusable(!dis).opt("activate", "1")
+        track_rect(cx, e, "r:{key}")
+        let fg = if dis { t.text_disabled } else if valid { t.text } else { t.text_faint }
+        e.child(gui.text(current).size(t.t_md).color(fg).grow(1.0).truncate())
+        e.child(gui.text("▾").size(t.t_md).color(t.text_muted))
+        let first = if valid { selected } else { 0 }
+        let close = fn() {
+            cx.put_flag(open_id, false)
+            cx.focus(key)
+        }
+        if !dis {
+            e.on_press(run_h(cx, fn() {
+                if cx.get_flag(open_id) {
+                    close()
+                } else {
+                    cx.put_num("hi:{key}", float(first))
+                    cx.put_flag(open_id, true)
+                    cx.focus("{key}.opt{first}")
+                }
+            }))
+        }
+        if open {
+            let kinds: List[str] = []
+            for o in options {
+                kinds.push("item")
+            }
+            let r = rect_of(cx, "r:{key}")
+            let w = if r.w < 140.0 { 140.0 } else { r.w }
+            let at = popup_at(cx, r, w, popup_height(kinds))
+            popup_list(cx, key, options, kinds, selected, at.x, at.y, w, fn(i: int) {
+                on_change(i)
+                close()
+            }, close)
+        }
+    })
+}
+
+// A button that opens a menu of `items` (`ui.menu_item`, `ui.menu_danger`, `ui.menu_separator`).
+// Styled like `ui.button` (`.ghost()`, `.primary()`, `.sm()` ...).
+pub fn menu(cx: gui.Cx, label: str, items: List[MenuItem]) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let key = e.key_str()
+        let open_id = "o:{key}"
+        style_button(cx, e, "{label}  ▾")
+        track_rect(cx, e, "r:{key}")
+        let close = fn() {
+            cx.put_flag(open_id, false)
+            cx.focus(key)
+        }
+        e.on_press(run_h(cx, fn() {
+            if cx.get_flag(open_id) {
+                close()
+            } else {
+                let mut j = 0
+                while j < items.len() && items[j].kind != "item" && items[j].kind != "danger" {
+                    j += 1
+                }
+                cx.put_num("hi:{key}", float(j))
+                cx.put_flag(open_id, true)
+                cx.focus("{key}.opt{j}")
+            }
+        }))
+        if !e.is_disabled() && cx.get_flag(open_id) {
+            let r = rect_of(cx, "r:{key}")
+            menu_layer(cx, key, items, r, close)
+        }
+    })
+}
+
+fn menu_layer(cx: gui.Cx, key: str, items: List[MenuItem], anchor: gui.Rect, close: fn()) {
+    let labels: List[str] = []
+    let kinds: List[str] = []
+    for it in items {
+        labels.push(it.label)
+        kinds.push(it.kind)
+    }
+    let at = popup_at(cx, anchor, 180.0, popup_height(kinds))
+    popup_list(cx, key, labels, kinds, -1, at.x, at.y, 180.0, fn(i: int) {
+        close()
+        items[i].run()
+    }, close)
+}
+
+// A menu at a point of the window (a context menu: open it where the user pointed). Call it on
+// every render; it draws nothing unless `open`. `on_close` runs for Esc, a click outside, and
+// after an item was chosen.
+pub fn popup_menu(cx: gui.Cx, key: str, open: bool, x: float, y: float, items: List[MenuItem], on_close: fn()) {
+    if !open {
+        return
+    }
+    let close = fn() {
+        on_close()
+    }
+    let labels: List[str] = []
+    let kinds: List[str] = []
+    for it in items {
+        labels.push(it.label)
+        kinds.push(it.kind)
+    }
+    let at = popup_at(cx, gui.Rect { x: x, y: y - 4.0, w: 0.0, h: 0.0 }, 180.0, popup_height(kinds))
+    popup_list(cx, key, labels, kinds, -1, at.x, at.y, 180.0, fn(i: int) {
+        close()
+        items[i].run()
+    }, close)
+    let mut j = 0
+    while j < items.len() && items[j].kind != "item" && items[j].kind != "danger" {
+        j += 1
+    }
+    if cx.get_str("focus.popup", "") != key {
+        cx.put_str("focus.popup", key)
+        cx.focus("{key}.opt{j}")
+    }
+}
+
+// ---- tabs, list ----
+
+// A tab bar: the labels in a row with an underline under the selected one. The app shows the
+// content of tab `selected`. Left/Right (with `ui.keymap`) move to the neighbouring tab.
+pub fn tabs(cx: gui.Cx, labels: List[str], selected: int, on_change: fn(int)) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let bar = gui.row().key("{key}.bar").gap(t.s1).role("tab_list")
+        let n = labels.len()
+        for i in 0..n {
+            let tk = "{key}.tab{i}"
+            let on = i == selected
+            let hov = cx.get_flag("h:{tk}")
+            let tab = gui.col().key(tk).shrink(0.0).role("tab").label(labels[i]).focusable(true).cursor("pointer")
+            tab.child(gui.row().px(t.s3).h(t.h_md).align("center")
+                .child(gui.text(labels[i]).size(t.t_md).weight(if on { 600 } else { 500 })
+                    .color(if on { t.text } else if hov { t.text } else { t.text_muted })))
+            tab.child(gui.col().h(2.0).fill(if on { t.accent } else { "#00000000" }).radius(1.0))
+            tab.on_hover(fn(h: bool) {
+                cx.set_flag("h:{tk}", h)
+            })
+            tab.on_focus(fn(f: bool) {
+                if f {
+                    cx.put_str("focus.last", tk)
+                }
+            })
+            let chosen = run_h(cx, fn() {
+                on_change(i)
+            })
+            tab.on_press(chosen)
+            tab.on_action("ui.activate", chosen)
+            tab.on_action("ui.left", run_h(cx, fn() {
+                if i > 0 {
+                    on_change(i - 1)
+                    cx.focus("{key}.tab{i - 1}")
+                }
+            }))
+            tab.on_action("ui.right", run_h(cx, fn() {
+                if i < n - 1 {
+                    on_change(i + 1)
+                    cx.focus("{key}.tab{i + 1}")
+                }
+            }))
+            bar.child(tab)
+        }
+        e.child(bar)
+        e.child(gui.col().key("{key}.line").h(1.0).shrink(0.0).fill(t.border).mt(-1.0))
+    })
+}
+
+// A scrolling list with one selected row. Click a row to select it, or focus the list and use
+// Up/Down (with `ui.keymap`). `on_select(index)` is called with the new selection. Give it a
+// height (`.h(200.0)`) or let it grow in a column.
+pub fn list(cx: gui.Cx, items: List[str], selected: int, on_select: fn(int)) -> gui.El {
+    let rows: List[gui.El] = []
+    for it in items {
+        rows.push(text(cx, it))
+    }
+    return list_rows(cx, rows, selected, on_select)
+}
+
+// The same with a row of your own for each entry (its colours are yours; the selection is a
+// tinted background behind it).
+pub fn list_rows(cx: gui.Cx, rows: List[gui.El], selected: int, on_select: fn(int)) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let n = rows.len()
+        e.scroll("vertical").pad(4.0).gap(1.0).fill(t.surface).radius(t.r_md).border(1.0, t.border)
+        e.role("listbox").focusable(true)
+        track(cx, e)
+        let move = fn(to: int) {
+            let j = clamp_i(to, 0, n - 1)
+            if n > 0 && j != selected {
+                on_select(j)
+                cx.scroll_into_view("{key}.row{j}")
+            }
+        }
+        e.on_action("ui.down", run_h(cx, fn() {
+            move(selected + 1)
+        }))
+        e.on_action("ui.up", run_h(cx, fn() {
+            move(selected - 1)
+        }))
+        for i in 0..n {
+            let rk = "{key}.row{i}"
+            let on = i == selected
+            let hov = cx.get_flag("h:{rk}")
+            let cell = gui.row().key(rk).shrink(0.0).min_h(t.h_md).px(t.s3).align("center").radius(t.r_sm)
+                .fill(if on { t.accent_soft } else if hov { t.surface_hover } else { "#00000000" })
+            cell.role("option").cursor("pointer")
+            cell.child(rows[i])
+            cell.on_hover(fn(h: bool) {
+                cx.set_flag("h:{rk}", h)
+            })
+            cell.on_press(run_h(cx, fn() {
+                on_select(i)
+                cx.focus(key)
+            }))
+            e.child(cell)
+        }
+    })
+}
+
+// ---- split pane ----
+
+// Two panes side by side with a draggable divider. `size` is the width of the first pane in points, `on_resize(size)` gets the new one while the divider is dragged; the second
+// pane takes the rest. `.min_size(v)` keeps the first pane at least that big (default 80).
+pub fn split(cx: gui.Cx, first: gui.El, second: gui.El, size: float, on_resize: fn(float)) -> gui.El {
+    return split_impl(cx, first, second, size, on_resize, false)
+}
+
+// The same, one pane above the other (`size` is the height of the first).
+pub fn split_v(cx: gui.Cx, first: gui.El, second: gui.El, size: float, on_resize: fn(float)) -> gui.El {
+    return split_impl(cx, first, second, size, on_resize, true)
+}
+
+fn split_impl(cx: gui.Cx, first: gui.El, second: gui.El, size: float, on_resize: fn(float), vertical: bool) -> gui.El {
+    return gui.component(if vertical { "col" } else { "row" }, fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let min = str.parse_float(e.get_opt("min_size")) or 80.0
+        let id = "d:{key}"
+        let hot = cx.get_flag("h:{id}") || cx.get_flag("g:{id}")
+        let handle = gui.col().key("{key}.divider").shrink(0.0).align("center").justify("center")
+            .cursor(if vertical { "resize_row" } else { "resize_column" })
+        handle.role("separator").label("resize")
+        if vertical {
+            handle.h(7.0).w_full()
+            handle.child(gui.col().h(if hot { 3.0 } else { 1.0 }).w_full().fill(if hot { t.accent } else { t.border_strong }))
+        } else {
+            handle.w(7.0).h_full()
+            handle.child(gui.col().w(if hot { 3.0 } else { 1.0 }).h_full().fill(if hot { t.accent } else { t.border_strong }))
+        }
+        handle.on_hover(fn(h: bool) {
+            cx.set_flag("h:{id}", h)
+        })
+        handle.on_drag(fn(d: gui.Drag) {
+            if d.is_down() {
+                cx.put_num("{id}.start", size)
+                cx.set_flag("g:{id}", true)
+            }
+            let next = cx.get_num("{id}.start", size) + (if vertical { d.dy } else { d.dx })
+            let shown = clamp_f(next, min, 100000.0)
+            if shown != size {
+                on_resize(shown)
+            }
+            if d.is_up() {
+                cx.set_flag("g:{id}", false)
+            }
+            cx.notify()
+        })
+        let a = gui.col().key("{key}.first").shrink(0.0).child(first)
+        let b = gui.col().key("{key}.second").grow(1.0).shrink(1.0).child(second)
+        if vertical {
+            a.h(size).w_full()
+            b.w_full()
+        } else {
+            a.w(size).h_full()
+            b.h_full()
+        }
+        e.child(a).child(handle).child(b)
+    })
+}
+
+
+// ---- dialog ----
+
+// A modal dialog. Call it on every render; it draws nothing while `open` is false. When it opens,
+// the focus moves into it (the card, `key`), Esc (or a click on the dimmed window) calls
+// `on_close`, and when it closes the focus goes back to what had it before. `body` is the
+// content, `footer` a row of buttons (or an empty `gui.row()`). Needs `ui.keymap` for Esc.
+pub fn dialog(cx: gui.Cx, key: str, open: bool, title: str, body: gui.El, footer: gui.El, on_close: fn()) {
+    let was = "w:{key}"
+    if !open {
+        if cx.get_flag(was) {
+            cx.put_flag(was, false)
+            let back = cx.get_str("{key}.back", "")
+            if back != "" {
+                cx.focus(back)
+            }
+        }
+        return
+    }
+    let t = cx.theme()
+    if !cx.get_flag(was) {
+        cx.put_flag(was, true)
+        cx.put_str("{key}.back", cx.get_str("focus.last", ""))
+        cx.focus(key)
+    }
+    let card = gui.col().key(key).w(420.0).gap(t.s3).pad(t.s5).fill(t.raised).radius(t.r_lg)
+        .border(1.0, t.border_strong)
+    card.role("dialog").label(title).focusable(true)
+    card.on_action("ui.close", run_h(cx, on_close))
+    card.child(gui.text(title).size(t.t_lg).weight(600).color(t.text).role("text"))
+    card.child(body)
+    card.child(footer.justify("end"))
+    // The layer dims the window and is itself focusable, so that a click on it keeps the focus
+    // inside the dialog (and Esc still reaches `on_close`).
+    let layer = gui.col().key("{key}.layer").absolute(0.0, 0.0).w_full().h_full().fill(t.overlay)
+        .align("center").justify("center").focusable(true)
+    layer.on_action("ui.close", run_h(cx, on_close))
+    layer.child(card)
+    cx.overlay(layer)
+}
+
+// ---- tooltip ----
+
+// Shows `text` in a small bubble under `target` after the pointer has rested on it for 0.5 s.
+// `target` needs a `.key()`. Returns `target`.
+pub fn tooltip(cx: gui.Cx, target: gui.El, text: str) -> gui.El => tooltip_after(cx, target, text, 0.5)
+
+pub fn tooltip_after(cx: gui.Cx, target: gui.El, text: str, delay: float) -> gui.El {
+    let key = target.key_str()
+    if key == "" {
+        return target
+    }
+    let id = "tt:{key}"
+    target.on_hover(fn(h: bool) {
+        // A counter, so that a timer from an earlier visit cannot show the tip for this one.
+        let gen = cx.get_num("{id}.gen", 0.0) + 1.0
+        cx.put_num("{id}.gen", gen)
+        if h {
+            cx.after(delay, fn() {
+                if cx.get_num("{id}.gen", 0.0) == gen {
+                    cx.put_flag(id, true)
+                }
+            })
+        } else {
+            cx.set_flag(id, false)
+        }
+    })
+    track_rect(cx, target, "r:{id}")
+    if cx.get_flag(id) {
+        let t = cx.theme()
+        let r = rect_of(cx, "r:{id}")
+        let w = 8.0 * float(text.len()) * 0.8 + 16.0
+        let x = clamp_f(r.x + r.w / 2.0 - w / 2.0, 8.0, cx.window_w() - w - 8.0)
+        let tip = gui.row().key("{id}.tip").absolute(x, r.y + r.h + 6.0).px(8.0).py(5.0).radius(t.r_sm)
+            .fill(if t.dark { t.surface_active } else { "#1d1d22" }).border(1.0, t.border_strong)
+        tip.role("text").label(text)
+        tip.child(gui.text(text).size(t.t_sm).color(if t.dark { t.text } else { "#f4f4f6" }))
+        cx.overlay(tip)
+    }
+    return target
+}
+
+// ---- toast ----
+
+pub struct Toast {
+    pub id: int
+    pub text: str
+    pub kind: str
+}
+
+// The toasts on screen. Keep one in the view's state, call `show` from handlers (or coroutines)
+// and `layer(cx)` once per render.
+pub class Toasts {
+    items: List[Toast] = []
+    next: int = 1
+}
+
+impl Toasts {
+    pub fn new() -> Toasts => Toasts {}
+
+    // Shows `text` (kind: "info", "success", "danger", "warning") for `secs` seconds, then
+    // removes it by itself.
+    pub fn show(self, cx: gui.Cx, text: str, kind: str, secs: float) {
+        let id = self.next
+        self.next += 1
+        self.items.push(Toast { id: id, text: text, kind: kind })
+        cx.notify()
+        let me = self
+        cx.after(secs, fn() {
+            me.dismiss(id)
+        })
+    }
+
+    pub fn dismiss(self, id: int) {
+        let keep: List[Toast] = []
+        for t in self.items {
+            if t.id != id {
+                keep.push(t)
+            }
+        }
+        self.items = keep
+    }
+
+    pub fn count(self) -> int => self.items.len()
+
+    // Puts the toasts in the window's top layer, bottom right, newest at the bottom.
+    pub fn layer(self, cx: gui.Cx) {
+        if self.items.len() == 0 {
+            return
+        }
+        let t = cx.theme()
+        let w = 300.0
+        let stack = gui.col().key("toasts").gap(t.s2).w(w)
+        for it in self.items {
+            let id = it.id
+            let mut bar = t.accent
+            if it.kind == "success" {
+                bar = t.success
+            } else if it.kind == "danger" {
+                bar = t.danger
+            } else if it.kind == "warning" {
+                bar = t.warning
+            }
+            let card = gui.row().key("toast-{id}").gap(t.s3).align("center").fill(t.raised).radius(t.r_md)
+                .border(1.0, t.border_strong)
+            card.role("status").label(it.text)
+            card.child(gui.col().w(4.0).h_full().min_h(36.0).shrink(0.0).fill(bar).radius(2.0).ml(8.0))
+            card.child(gui.text(it.text).size(t.t_md).color(t.text).grow(1.0).py(10.0).wrap_text())
+            let close = gui.row().key("toast-{id}-x").w(24.0).h(24.0).mr(8.0).shrink(0.0).align("center").justify("center")
+                .radius(t.r_sm).cursor("pointer").role("button").label("Dismiss")
+            close.child(gui.text("x").size(t.t_sm).color(t.text_muted))
+            close.on_press(run_h(cx, fn() {
+                self.dismiss(id)
+            }))
+            card.child(close)
+            stack.child(card)
+        }
+        let n = float(self.items.len())
+        let h = n * 48.0 + (n - 1.0) * t.s2
+        let x = clamp_f(cx.window_w() - w - 16.0, 8.0, 100000.0)
+        let y = clamp_f(cx.window_h() - h - 16.0, 8.0, 100000.0)
+        cx.overlay(stack.absolute(x, y))
+    }
+}
+
+// ---- keys ----
+
+// The window keymap the kit needs: Esc closes the popup or dialog that has the focus, Up/Down
+// move in lists and menus, Left/Right in tab bars, Enter presses the focused control (the keys
+// are left to text fields). Pass
+// the app's own bindings: `App.keymap(ui.keymap([gui.bind("ctrl-s", "save")]))`.
+pub fn keymap(extra: List[gui.Bind]) -> gui.Keymap {
+    let binds = [
+        gui.bind("escape", "ui.close"),
+        gui.bind_when("up", "ui.up", "!TextInput"),
+        gui.bind_when("down", "ui.down", "!TextInput"),
+        gui.bind_when("left", "ui.left", "!TextInput"),
+        gui.bind_when("right", "ui.right", "!TextInput"),
+        gui.bind_when("enter", "ui.activate", "!TextInput"),
+    ]
+    for b in extra {
+        binds.push(b)
+    }
+    return gui.keymap(binds)
+}

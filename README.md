@@ -29,10 +29,10 @@ fn main() {
 }
 ```
 
-## Status: M2 (input)
+## Status: M3 (component kit and theme)
 
 Not a released library yet; the API will change. [SPIKE-NOTES.md](SPIKE-NOTES.md) has the
-measurements and the Colibri/Rune gaps found (M0, M1 and M2 sections).
+measurements and the Colibri/Rune gaps found (M0 to M3 sections).
 
 What works:
 
@@ -66,18 +66,47 @@ M2 adds input (see `examples/form`):
 - Key and drag events are not in `rune-embed`, so it is vendored as `crates/rosas-embed`
   ([VENDORED.md](crates/rosas-embed/VENDORED.md)).
 
+M3 adds a theme and a component kit (see `examples/gallery`, `rosas-kit/`):
+
+- **Theme.** `gui.Theme.light()` / `gui.Theme.dark()`: colours by role (`bg`, `surface`, `text`,
+  `text_muted`, `border`, `accent`, `danger`, `focus_ring`, ...), a spacing scale (`s1`..`s6`), radii,
+  a type scale. `App.theme(t)` sets it, `cx.theme()` reads it, `cx.set_theme(t)` switches at run
+  time, and any field can be assigned (`t.accent = ..`, or `t.with_accent("#d6336c")` which derives
+  hover, tint and ring; `t.low_contrast()` lists text pairs under WCAG AA).
+- **Components** in the separate package `rosas-kit` (`import rosas_kit as ui`): `button`
+  (primary/secondary/ghost/danger, sm/md/lg), `checkbox`, `switch`, `text_field`, `text_area`,
+  `select`, `tabs`, `list` / `list_rows`, `split` / `split_v`, `dialog`, `menu` / `popup_menu`,
+  `tooltip`, `Toasts`, `badge`, `chip`, `avatar`, plus `text`/`muted`/`heading`/`card`/`divider`.
+  They are plain `El`s (so `.key()`, `.w()`, `.disabled()`, `.on_press()` all work) with a few extra
+  options (`.primary()`, `.sm()`, `.error("..")`, `.hint("..")`). They are controlled: the app owns the
+  value and passes a handler. Hover, an open popup and a tooltip timer are kept by the kit in the
+  window's `Cx` under the component's key, so give interactive components a `.key()`.
+
+  ```colibri
+  ui.checkbox(cx, "Archive finished cards", self.archive, cx.bool_handler(self, fn(s: Settings, v: bool) {
+      s.archive = v
+  })).key("archive")
+  ui.button(cx, "Save").primary().key("save").on_press(cx.handler(self, fn(s: Settings) { s.save() }))
+  ```
+- Popups, dialogs, tooltips and toasts go in a top layer (`cx.overlay`), and Esc, the arrow keys and
+  Enter reach them through `App.keymap(ui.keymap([..your bindings..]))`.
+- `gui.component(kind, build)` is the way to write a component of your own: `build(e)` runs when the
+  tree is resolved for a render, after the caller's `.key()` and options are known.
+
 Layout of the repository:
 
 - `crates/rosas-embed`: `rune-embed` at the pinned Rune rev plus the events above.
 - `crates/rosas-run`: a Rust host. Rune owns the main thread; the Colibri `Vm` runs on a second
   thread and talks to Rune through the host module `rosas_native`
   (`send(json_line)`, `next_event() -> json`, `wake()`).
-- `rosas/`: the Colibri package (elements, styles, `View`, `Cx`, `Surface` = the diff, the app loop).
+- `rosas/`: the Colibri package (elements, styles, `View`, `Cx`, `Theme`, `Surface` = the diff, the app loop).
+- `rosas-kit/`: the component kit (a Colibri package that imports `rosas`).
 - `examples/counter/`: the counter above. `examples/form/`: inputs, a submit button, shortcuts.
+  `examples/gallery/`: every kit component with a light/dark switch.
 - `bench/tree/`: a 2,000-node view, full render and one-node re-render, for timing.
   `bench/list/`: a 10,000-item list, whole against `gui.VirtualList`.
-- `crates/rosas-run/tests/`: headless tests (`m2.rs`, `m1.rs`, `counter.rs`) and the small Colibri programs
-  they drive.
+- `crates/rosas-run/tests/`: headless tests (`m3.rs`, `m2.rs`, `m1.rs`, `counter.rs`) and the small Colibri
+  programs they drive.
 
 ## Run it
 
@@ -90,6 +119,9 @@ cargo run -p rosas-run -- examples/counter
 
 # no window, no GPU: press the button twice and print the text after each step
 cargo run -p rosas-run -- --headless examples/counter --texts --press add --press add
+
+# the component gallery (`--size` is the initial window size in points)
+cargo run -p rosas-run -- --size 1100x1040 examples/gallery
 
 # the test the CI runs on Linux and Windows
 cargo test --workspace

@@ -1,0 +1,5 @@
+[package]
+name = "rosas_kit"
+
+[dependencies]
+rosas = { path = "../rosas" }

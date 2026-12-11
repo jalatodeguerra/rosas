@@ -391,3 +391,155 @@ Raw key events and key contexts in the Colibri API; variable-height virtual rows
 specifics (Rune's); selection/caret control from Colibri (`SetValue` has a `selection` field the
 kit does not expose); the hover *style*; text input `input_mode` / `text_align` / colours as
 builders (`placeholder_color`, `caret_color`, `selection_color` exist in `NodeProps`).
+
+
+# M3 notes (component kit and theme)
+
+## Design
+
+- **Theme** (`rosas/lib.colibri`, `Theme`): a class of public fields, so an app overrides a token by
+  assigning it (`t.accent = ..`) or with `with_accent(c)`, which derives hover, pressed, tint, text-on-tint,
+  text-on-accent (white or ink, whichever reads) and the focus ring from one colour. Light and dark
+  are `Theme.light()` / `Theme.dark()`; the look is neutral greys with one indigo accent (Linear/Zed
+  direction), the same on every OS. Colours are hex strings (Rune takes `#rrggbbaa`, so scrims and
+  transparent ghost fills are plain colours). `Theme.low_contrast()` lists text pairs under WCAG AA
+  4.5 (the light and dark themes pass; a yellow accent does not, until `with_accent` fixes the text on it).
+  There is no shadow property in the embedding protocol, so "elevation" is `raised` surface + `border`.
+  `App.theme(t)` fills the root element with `bg` and sets `cx.theme()`; `cx.set_theme(t)` re-renders
+  (one patch of `set_props`, no tree change). Without `App.theme` the window keeps Rune's own
+  background, so the M1/M2 examples (written for Rune's dark default) look as before.
+- **Components are recipes.** The core got `gui.component(kind, build)`: an element whose props and
+  children are made by `build(e)` when the app *resolves* the tree for a render, not when the
+  component function returns. So `ui.button(cx, "Save").primary().key("save").w(120.0)` works in any
+  order: `.primary()` is an option (`e.opt("variant", "primary")`, added by the kit through an
+  `impl gui.El` block in another package, which Colibri allows), and `build` reads options, the key and
+  `disabled` when it runs. What the caller set on the element comes after the recipe's props (so wins)
+  and the caller's handlers replace the recipe's. This gives one API style for every component
+  (builder-style like the core elements, plain `El` values that sit in `children([..])`), without
+  default arguments or overloads, which Colibri lacks.
+- **Controlled, with kit state in `Cx`.** The app owns the value (`checked`, `selected`, `size`) and
+  passes `fn(new)`. What the user should not have to keep (hover, an open popup, the highlighted row,
+  a tooltip's timer generation, the focus a dialog returns to) lives in `UiState`, shared by every
+  `Cx` of the window, under the component's key: `cx.get_flag/set_flag`, `get_num/set_num`,
+  `get_str/set_str` (`set_*` re-renders on change, `put_*` does not, for use inside `render`). A
+  component without a key still works but has no hover feedback (the state needs a name).
+- **Top layer.** `cx.overlay(el)` queues an element; after resolving the tree, `App.run` appends the
+  queued ones as the last children of the root element (absolute, window points), so they paint over
+  and hit-test before the page. Popups (select, menu), dialogs, tooltips and toasts use it. The popup
+  position comes from the trigger's `on_layout` rect (stored in `UiState`); the window size from an
+  `on_layout` on the root (`cx.window_w()`), so a popup flips above its trigger near the bottom and
+  stays inside the window sideways. Verified: absolute offsets are relative to the root's border box
+  (the select popup's left edge equals the trigger's, with a padded root).
+- **Keys.** `ui.keymap(extra)` binds Esc (`ui.close`), Up/Down/Left/Right (`ui.up`, `ui.down`,
+  `ui.left`, `ui.right`) and Enter (`ui.activate`) with the context `!TextInput`, so fields keep their
+  arrow keys and Enter (new `gui.bind_when(keys, action, when)`; `Keymap` pairs became triples).
+  Components handle the actions with `on_action` on the element that has the focus or an ancestor:
+  popups put the focus on a row (`cx.focus`) and the arrows move it; a list or tab bar handles
+  Up/Down or Left/Right; a dialog's card and its layer handle `ui.close`. Space on a focused
+  control is Rune's; Enter is ours (`ui.activate` runs the control's press handler: components set
+  the option `activate`).
+- **Timing.** `cx.after(secs, f)` starts a coroutine (`wait`, then `f()`, then `notify`). The tooltip
+  uses a generation counter so a timer of an earlier hover cannot show the tip; toasts remove
+  themselves by id. Tests advance virtual time (`Headless::elapse`); no sleeps.
+
+## Components, and what was skipped
+
+Done: button, checkbox, switch, text field, text area (label, help and error line), select,
+tabs, list (strings or your own rows), split pane (horizontal and vertical, `min_size`), dialog
+(Esc, focus in, focus back), menu and a menu at a point (`popup_menu`), tooltip (0.5 s), toasts
+(auto-dismiss, manual dismiss), badge, label chip (any colour), avatar (initials, colour from the
+name), and small text helpers (`text`, `muted`, `heading`, `card`, `divider`).
+
+Not done / partial:
+- **Context menu by right click**: the embedding protocol only reports the primary press, so there is
+  no right-click or long-press to open one. `popup_menu(cx, key, open, x, y, ..)` is the menu; the app
+  must open it from something it can detect.
+- **Focus trap in dialogs**: Tab can still leave the dialog (Rune has layer-scoped focus, but nothing
+  reaches it through the embed). The dimmed layer and the card take the focus, so Esc always works
+  after a click inside.
+- **Icons**: no image node. The check mark, chevron and close use text glyphs (`✓ ▾ x`); they render
+  here (Linux, Xvfb, Rune's CPU painter) but were not checked on Windows or macOS.
+- **Hover and pressed styles** are re-renders (one `set_props` per change, see the hover test); there
+  is no pressed state, only hover and focus.
+- **Rune's focus ring** is drawn when a component moves the focus programmatically (`Focus` with
+  `ring`), including onto a popup row or the dialog card (visible in the screenshots as a blue
+  outline); the embed has no prop to turn it off or restyle it.
+- Combobox/autocomplete, date picker, slider, radio group, progress, table: not in the plan's list.
+
+## Tests
+
+`crates/rosas-run/tests/m3.rs`: 18 tests, no sleeps (`cargo test -p rosas-run --test m3`): button
+press/disabled/hover fill; checkbox and switch by click, Space and Enter; text field typing and error
+line; select (open, choose, Esc, outside click, keyboard, flip/position under the trigger, top layer);
+menu and point menu; tabs (click, arrows, ends); list (click, Up/Down, ends); dialog (focus in, Esc
+closes, focus returns, button closes); split drag (+60 points, then clamp at the minimum); toast
+(gone after 3.0 s of virtual time, not at 2.9 s; manual dismissal and its late timer); tooltip
+(not before 0.5 s, gone on leave, a cancelled visit does not show later, second visit restarts the
+delay); runtime theme switch and accent override (patches only); both themes' contrast; the gallery in
+both themes (every key laid out with a size, one patch per switch, every overlay opens in dark, no
+second `replace_tree`, so Rune accepted every prop). New driver methods: `Headless::start_sized`,
+`hover`, `unhover`, `elapse` (virtual time then settle), `has`, `fill`.
+
+## Numbers
+
+Release build, same noisy 4-core box, headless (no paint), `cargo test --release -p rosas-run --test m3
+-- --ignored --nocapture`:
+
+| What | Time |
+|---|---|
+| gallery: Colibri load + first render + settle (158 nodes) | about 65 ms |
+| gallery: one hover move (leave one button, enter another: two renders) | about 10 ms, so about 5 ms a render |
+| gallery: theme switch (re-render with every colour changed) | about 11 ms |
+| `bench/tree` one-node re-render, Colibri side (2,000 nodes) | 9.2 ms in this run (M1: 6.1 to 9.4), within noise |
+
+A render builds recipes at resolve time (each component runs a closure and a few dozen builder
+calls), so a page of components costs more per node than raw elements; at gallery size it is
+about 5 ms. A page of a few hundred components would be a noticeable fraction of a frame; the
+fix would be to skip subtrees whose view did not change (not done, as in M1).
+
+PNGs of the gallery in light and dark, with a select, a menu, a dialog, a tooltip and a toast
+open, were rendered with Rune's CPU painter in an X11 window (Xvfb, pointer and keys injected with
+XTEST) into `/home/claude/rosas-shots/` (outside the repository). Seen and fixed from them: text
+colour missing in `ui.list` rows, a dialog body that ran past the card (text now wraps), a
+disabled switch track that vanished on dark, the placeholder not centred in the field.
+
+## Colibri gaps found in M3
+
+1. **No default or named arguments, no overloads**: every option of a component would be a
+   parameter. Worked around with recipes and `opt`.
+2. **`impl` on a type from another package works** (`impl gui.El { pub fn primary(self) .. }` in the
+   kit), but only through `pub` members: `El`'s fields are private, so the kit cannot touch `st` and
+   `children` and needed public accessors (`key_str`, `get_opt`, `is_disabled`).
+3. **No float `pow`** and no `x.chars().first()`: contrast needs `u^2.4`, done as
+   `u^2 * u^(1/4) * u^(1/8)` with `sqrt`; hex digits through `"0123456789abcdef".find(c)`.
+4. **`ok`/`err`/`some` are reserved names** (hit again in `err` for an error message variable).
+5. **Still no downcast of interface values**: `bool_handler`, `int_handler`, `float_handler` joined
+   the other seven view-taking handler builders.
+6. **No `colibri` CLI in this container**, so `colibri check` was not available; programs were
+   checked by loading them in `rosas-run`. The compiler's messages were good (name, line, column).
+7. A closure may capture and call `cx` freely, and `go fn() { .. }()` in a handler works with the
+   headless virtual clock.
+
+## Rune gaps and surprises found in M3
+
+1. **No shadow, no image, no right-click/long-press event, no hover or pressed style** (see above).
+2. **A disabled element still gets press events**: a click on a node with `disabled` reached the
+   program's handler in the headless run; the kit ignores presses on disabled elements (the `Surface`
+   does not register their handler).
+3. **Size precedence is fixed**: `w_full` beats `w_fit` beats `w` regardless of call order, so a
+   component that sets `w_fit` could not be given a width afterwards; the kit never sets `w_fit`. A
+   `col` still stretches a button across it: put buttons in a `row`, or give the column
+   `.align("start")` (the gallery does).
+4. **A resized pane reaches its final width a few frames later** (probably an animation; not
+   investigated): the split test runs `animate(0.5)` before reading the rect.
+5. **Text size is not measurable from Colibri**, so the tooltip bubble's centring uses an estimated
+   width; popups use the trigger's width, which is measured.
+6. Whether `on_layout` re-reports a rect when a scroll container moves an anchor was not checked, so
+   a popup open while its trigger scrolls may sit at the old position (the select closes on any
+   outside click, which a wheel is not).
+
+## Not done in M3
+
+Focus trap in dialogs, scroll-aware popup anchors, a pressed state, keyboard type-ahead in lists
+and selects, RTL, animations (open/close transitions), a way to turn off the focus ring, a `.cbi`
+for `rosas_native`, anything on Windows or macOS.

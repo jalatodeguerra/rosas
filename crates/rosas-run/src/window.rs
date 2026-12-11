@@ -12,7 +12,13 @@ use crate::native::{Backend, Counters, Incoming, Sink};
 ///
 /// Must be called on the process main thread (Rune never uses `with_any_thread`).
 pub fn run(path: &Path, title: &'static str) -> Result<(), String> {
-    let (app, handle) = rosas_embed::build_app(EmbedOptions::new().title(title).size(640.0, 480.0));
+    run_sized(path, title, (640.0, 480.0))
+}
+
+/// Like [`run`], with the initial window size in points.
+pub fn run_sized(path: &Path, title: &'static str, size: (f32, f32)) -> Result<(), String> {
+    let (app, handle) =
+        rosas_embed::build_app(EmbedOptions::new().title(title).size(size.0, size.1));
     let (tx, rx) = mpsc::channel::<Incoming>();
     let event_tx = tx.clone();
     let counters = Arc::new(Counters::default());
