@@ -90,6 +90,15 @@ fn radio_slider_and_number_input_work() {
     run.click_at("rg.opt2").unwrap();
     assert_eq!(field(&run, "radio"), "2");
 
+    let track = run.rect("sl.track").expect("slider track rect");
+    let thumb = run.rect("sl.thumb").expect("slider thumb rect");
+    let track_mid = track[0] + track[2] / 2.0;
+    let thumb_mid = thumb[0] + thumb[2] / 2.0;
+    assert!(
+        (thumb_mid - track_mid).abs() < 2.0,
+        "initial slider thumb at 50% should sit at track center: thumb={thumb:?} track={track:?}"
+    );
+
     run.focus("sl").unwrap();
     run.key("right").unwrap();
     assert_eq!(field(&run, "slider"), "60");

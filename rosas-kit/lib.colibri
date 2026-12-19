@@ -1472,12 +1472,13 @@ pub fn slider(cx: gui.Cx, value: float, min: float, max: float, on_change: fn(fl
         let fill_bar = gui.col().h(6.0).w_frac(frac).radius(3.0).fill(if dis { t.text_disabled } else { t.accent })
         bg_bar.child(fill_bar)
         track_el.child(bg_bar)
-        let tr = rect_of(cx, tid)
-        let thumb_x = if tr.w > 16.0 { (tr.w - 16.0) * frac } else { 0.0 }
-        let thumb = gui.col().key("{key}.thumb").absolute(thumb_x, 2.0).w(16.0).h(16.0).radius(8.0)
+        let thumb = gui.col().key("{key}.thumb").w(16.0).h(16.0).shrink(0.0).ml(-16.0 * frac).radius(8.0)
             .fill(if dis { t.bg_disabled } else { t.raised })
             .border(if hov { 2.0 } else { 1.5 }, if dis { t.border } else { t.accent })
-        track_el.child(thumb)
+        let thumb_row = gui.row().absolute(0.0, 0.0).w_full().h(20.0).align("center")
+            .child(gui.col().w_frac(frac).h(1.0))
+            .child(thumb)
+        track_el.child(thumb_row)
         if !dis {
             track_el.on_drag(fn(d: gui.Drag) {
                 let r = rect_of(cx, tid)
