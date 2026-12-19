@@ -534,6 +534,18 @@ pub enum EmbedEvent {
         viewport_w: f32,
         viewport_h: f32,
     },
+    /// ROSAS: a secondary (right-click) press on a node with `on_context_menu` set; `(x, y)` is
+    /// the press position in logical window points.
+    ContextMenu {
+        id: NodeId,
+        #[cfg_attr(
+            feature = "json",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        key: Option<String>,
+        x: f32,
+        y: f32,
+    },
     /// ROSAS: the answer to [`HostCommand::GetClipboard`] (`None`: no text on the clipboard).
     Clipboard {
         #[cfg_attr(

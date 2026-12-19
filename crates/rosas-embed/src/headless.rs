@@ -265,6 +265,20 @@ impl HeadlessEmbed {
         self.rt.pointer_up(x, y);
     }
 
+    /// ROSAS: triggers a secondary (right-click) release at `(x, y)` in logical points.
+    pub fn secondary_click(&mut self, x: f32, y: f32) {
+        self.rt.pointer_move(x, y);
+        self.rt.button_down(x, y, rune::PointerButton::Secondary);
+        self.rt.button_up(x, y, rune::PointerButton::Secondary);
+    }
+
+    /// ROSAS: right-clicks the visible centre of node `id`.
+    pub fn right_click_node(&mut self, id: NodeId) -> Result<(), &'static str> {
+        let [x, y, w, h] = self.node_rect(id).ok_or("node is not laid out")?;
+        self.secondary_click(x + w / 2.0, y + h / 2.0);
+        Ok(())
+    }
+
     /// Returns the last presented rectangle `[x, y, w, h]` for node `id`, if mounted.
     pub fn node_rect(&self, id: NodeId) -> Option<[f32; 4]> {
         self.rt.presented(&id.element_key()).map(|(rect, _)| rect)

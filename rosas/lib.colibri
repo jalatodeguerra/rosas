@@ -101,6 +101,7 @@ pub class El {
     submit: fn(str)? = none
     focus: fn(bool)? = none
     drag: fn(Drag)? = none
+    context_menu: fn(float, float)? = none
     scrolled: fn(Scroll)? = none
     laid: fn(Rect)? = none
     acts: List[Act]? = none
@@ -595,6 +596,14 @@ impl El {
         return self
     }
 
+    // Called on a secondary (right-click) press with `(x, y)` in logical window points.
+    pub fn on_context_menu(self, f: fn(float, float)) -> El {
+        self.context_menu = some(f)
+        self.handlers = true
+        self.st.push(.OnContextMenu)
+        return self
+    }
+
     // Called with the element's rectangle in the window whenever it is laid out somewhere new.
     pub fn on_layout(self, f: fn(Rect)) -> El {
         self.laid = some(f)
@@ -887,6 +896,14 @@ impl Cx {
     pub fn drag_handler[V](self, view: V, f: fn(V, Drag)) -> fn(Drag) {
         return fn(d: Drag) {
             f(view, d)
+            self.notify()
+        }
+    }
+
+    // The same for `El.on_context_menu`.
+    pub fn context_menu_handler[V](self, view: V, f: fn(V, float, float)) -> fn(float, float) {
+        return fn(x: float, y: float) {
+            f(view, x, y)
             self.notify()
         }
     }
@@ -1305,6 +1322,7 @@ fn expand(e: El) {
         let submit = e.submit
         let focus = e.focus
         let drag = e.drag
+        let context_menu = e.context_menu
         let scrolled = e.scrolled
         let laid = e.laid
         let acts = e.acts
@@ -1335,6 +1353,9 @@ fn expand(e: El) {
         }
         if let some(h) = drag {
             e.drag = some(h)
+        }
+        if let some(h) = context_menu {
+            e.context_menu = some(h)
         }
         if let some(h) = scrolled {
             e.scrolled = some(h)
@@ -1383,6 +1404,7 @@ pub class Surface {
     submit: Map[int, fn(str)] = Map[int, fn(str)]()
     focus: Map[int, fn(bool)] = Map[int, fn(bool)]()
     drag: Map[int, fn(Drag)] = Map[int, fn(Drag)]()
+    context_menu: Map[int, fn(float, float)] = Map[int, fn(float, float)]()
     scrolled: Map[int, fn(Scroll)] = Map[int, fn(Scroll)]()
     laid: Map[int, fn(Rect)] = Map[int, fn(Rect)]()
     act: Map[str, fn()] = Map[str, fn()]()
@@ -1421,6 +1443,7 @@ impl Surface {
         self.submit.clear()
         self.focus.clear()
         self.drag.clear()
+        self.context_menu.clear()
         self.scrolled.clear()
         self.laid.clear()
         self.act.clear()
@@ -1501,6 +1524,10 @@ impl Surface {
                     dy: ev.dy or 0.0
                     cancelled: ev.cancelled or false
                 })
+            }
+        } else if ev.kind == "context_menu" {
+            if let some(f) = self.context_menu.get(id) {
+                f(ev.x or 0.0, ev.y or 0.0)
             }
         } else if ev.kind == "scroll" {
             if let some(f) = self.scrolled.get(id) {
@@ -1588,6 +1615,9 @@ fn unregister(e: El, s: Surface) {
     if let some(_) = e.drag {
         s.drag.remove(id)
     }
+    if let some(_) = e.context_menu {
+        s.context_menu.remove(id)
+    }
     if let some(_) = e.scrolled {
         s.scrolled.remove(id)
     }
@@ -1659,6 +1689,9 @@ fn register(e: El, s: Surface) {
     }
     if let some(f) = e.drag {
         s.drag[e.id] = f
+    }
+    if let some(f) = e.context_menu {
+        s.context_menu[e.id] = f
     }
     if let some(f) = e.scrolled {
         s.scrolled[e.id] = f

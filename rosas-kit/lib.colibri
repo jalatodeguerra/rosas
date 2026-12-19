@@ -147,6 +147,12 @@ impl gui.El {
 
     // The smallest size a split pane's first part may get (default 80).
     pub fn min_size(self, v: float) -> gui.El => self.opt("min_size", "{v}")
+
+    // Step increment for `slider` (default: `(max - min) / 20`).
+    pub fn step(self, v: float) -> gui.El => self.opt("step", "{v}")
+
+    // Lay out a `radio_group` horizontally.
+    pub fn horizontal(self) -> gui.El => self.opt("orient", "h")
 }
 
 // ---- text ----
@@ -479,10 +485,22 @@ pub struct MenuItem {
     pub label: str
     pub run: fn()
     pub kind: str = "item"
+    pub shortcut: str = ""
+    pub checked: bool = false
+    pub children: List[MenuItem] = []
 }
 
 // An item of a menu: its label and what it does.
 pub fn menu_item(label: str, run: fn()) -> MenuItem => MenuItem { label: label, run: run }
+
+// An item with a right-aligned shortcut hint (display text; bind the key in `ui.keymap`).
+pub fn menu_item_key(label: str, shortcut: str, run: fn()) -> MenuItem => MenuItem { label: label, shortcut: shortcut, run: run }
+
+// A toggleable item showing a check mark when `checked` is true.
+pub fn menu_check(label: str, checked: bool, run: fn()) -> MenuItem => MenuItem { label: label, kind: "check", checked: checked, run: run }
+
+// A nested submenu that opens to the side on hover or Right arrow.
+pub fn menu_submenu(label: str, items: List[MenuItem]) -> MenuItem => MenuItem { label: label, run: fn() {}, kind: "submenu", children: items }
 
 // An item that is dangerous (drawn in the danger colour).
 pub fn menu_danger(label: str, run: fn()) -> MenuItem => MenuItem { label: label, run: run, kind: "danger" }
@@ -492,6 +510,61 @@ pub fn menu_disabled(label: str) -> MenuItem => MenuItem { label: label, run: fn
 
 // A line between groups of items.
 pub fn menu_separator() -> MenuItem => MenuItem { label: "", run: fn() {}, kind: "sep" }
+
+fn is_live_menu_kind(k: str) -> bool => k == "item" || k == "danger" || k == "check" || k == "submenu"
+
+fn first_live_menu(items: List[MenuItem]) -> int {
+    let mut j = 0
+    while j < items.len() && !is_live_menu_kind(items[j].kind) {
+        j += 1
+    }
+    return j
+}
+
+fn menu_width(items: List[MenuItem]) -> float {
+    for it in items {
+        if it.shortcut != "" {
+            return 220.0
+        }
+    }
+    return 180.0
+}
+
+fn menu_height(items: List[MenuItem]) -> float {
+    let mut h = 10.0
+    for it in items {
+        h += if it.kind == "sep" { 9.0 } else { row_h() }
+    }
+    return h
+}
+
+fn menu_row_y(items: List[MenuItem], idx: int) -> float {
+    let mut y = 4.0
+    let mut i = 0
+    while i < idx && i < items.len() {
+        y += if items[i].kind == "sep" { 9.0 } else { row_h() }
+        i += 1
+    }
+    return y
+}
+
+fn has_check_item(items: List[MenuItem]) -> bool {
+    for it in items {
+        if it.kind == "check" {
+            return true
+        }
+    }
+    return false
+}
+
+fn submenu_at(cx: gui.Cx, parent_x: float, parent_y: float, parent_w: float, row_y: float, sub_w: float, sub_h: float) -> gui.Rect {
+    let mut x = parent_x + parent_w - 2.0
+    if x + sub_w + 8.0 > cx.window_w() && parent_x - sub_w + 2.0 >= 8.0 {
+        x = parent_x - sub_w + 2.0
+    }
+    let y = clamp_f(parent_y + row_y - 4.0, 8.0, cx.window_h() - sub_h - 8.0)
+    return gui.Rect { x: x, y: y, w: sub_w, h: sub_h }
+}
 
 fn row_h() -> float => 28.0
 
@@ -577,6 +650,125 @@ fn popup_height(kinds: List[str]) -> float {
     return h
 }
 
+// Renders a menu popup (with shortcuts, check items, and cascading submenus).
+// `depth == 0` emits the scrim behind the popup; nested submenus reuse that scrim.
+fn menu_popup(cx: gui.Cx, key: str, items: List[MenuItem], x: float, y: float, w: float, depth: int, scrim_y: float, close_all: fn(), close_self: fn(), on_left: fn(), on_right: fn()) {
+    let t = cx.theme()
+    let n = items.len()
+    let hi_id = "hi:{key}"
+    let sub_id = "sub:{key}"
+    let hi = int(cx.get_num(hi_id, 0.0))
+    let open_sub = int(cx.get_num(sub_id, -1.0))
+    let show_checks = has_check_item(items)
+    let step = fn(from: int, d: int) {
+        let mut j = from + d
+        while j >= 0 && j < n && !is_live_menu_kind(items[j].kind) {
+            j += d
+        }
+        if j >= 0 && j < n {
+            cx.put_num(hi_id, float(j))
+            cx.put_num(sub_id, -1.0)
+            cx.focus("{key}.opt{j}")
+        }
+    }
+    let pop = gui.col().key("{key}.pop").absolute(x, y).w(w).pad(4.0).fill(t.raised).radius(t.r_md)
+        .border(1.0, t.border_strong).role("listbox")
+    pop.on_press(gui.Handler { run: fn() {} })
+    pop.transition(gui.offset_in(0.0, -4.0).timed(0.16, 0.0))
+    pop.on_action("ui.close", run_h(cx, close_self))
+    pop.on_action("ui.down", run_h(cx, fn() {
+        step(hi, 1)
+    }))
+    pop.on_action("ui.up", run_h(cx, fn() {
+        step(hi, -1)
+    }))
+    pop.on_action("ui.left", run_h(cx, on_left))
+    for i in 0..n {
+        let it = items[i]
+        let kind = it.kind
+        if kind == "sep" {
+            pop.child(gui.col().key("{key}.opt{i}").h(1.0).shrink(0.0).fill(t.border).mt(4.0).mb(4.0))
+            continue
+        }
+        let live = is_live_menu_kind(kind)
+        let is_sub = kind == "submenu"
+        let lit = live && (i == hi || (is_sub && i == open_sub))
+        let mut fg = if kind == "danger" { t.danger_text } else { t.text }
+        if !live {
+            fg = t.text_disabled
+        }
+        let r = gui.row().key("{key}.opt{i}").h(row_h()).shrink(0.0).px(8.0).gap(8.0).align("center").radius(t.r_sm)
+            .fill(if lit { t.surface_hover } else { "#00000000" })
+        r.role("option").label(it.label).focusable(live)
+        if show_checks {
+            r.child(gui.row().w(14.0).shrink(0.0).justify("center")
+                .child(gui.text(if kind == "check" && it.checked { "✓" } else { "" }).size(t.t_sm).weight(700).color(t.accent_text)))
+        }
+        r.child(gui.text(it.label).size(t.t_md).color(fg).grow(1.0).truncate())
+        if is_sub {
+            r.child(gui.text("▸").size(t.t_sm).color(t.text_muted))
+        } else if it.shortcut != "" {
+            r.child(gui.text(it.shortcut).size(t.t_sm).color(t.text_muted))
+        }
+        if live {
+            r.cursor("pointer")
+            r.on_hover(fn(h: bool) {
+                if h {
+                    cx.put_num(hi_id, float(i))
+                    if is_sub {
+                        cx.set_num(sub_id, float(i))
+                    } else {
+                        cx.set_num(sub_id, -1.0)
+                    }
+                }
+            })
+            if is_sub {
+                let open_this = run_h(cx, fn() {
+                    let first = first_live_menu(it.children)
+                    cx.put_num(sub_id, float(i))
+                    cx.put_num("hi:{key}.sub{i}", float(first))
+                    cx.put_num("sub:{key}.sub{i}", -1.0)
+                    cx.focus("{key}.sub{i}.opt{first}")
+                })
+                r.on_press(open_this)
+                r.on_action("ui.activate", open_this)
+                r.on_action("ui.right", open_this)
+            } else {
+                let chosen = run_h(cx, fn() {
+                    close_all()
+                    it.run()
+                })
+                r.on_press(chosen)
+                r.on_action("ui.activate", chosen)
+                r.on_action("ui.right", run_h(cx, on_right))
+            }
+        } else {
+            r.cursor("not_allowed")
+        }
+        pop.child(r)
+    }
+    if depth == 0 {
+        let sc = scrim(cx, key, false, close_all).transition(gui.no_transition())
+        if scrim_y > 0.0 {
+            sc.absolute(0.0, scrim_y).w_full().h(clamp_f(cx.window_h() - scrim_y, 0.0, 100000.0))
+        }
+        cx.overlay(sc)
+    }
+    cx.overlay(pop)
+    if open_sub >= 0 && open_sub < n && items[open_sub].kind == "submenu" && depth < 4 {
+        let sub = items[open_sub]
+        let sw = menu_width(sub.children)
+        let sh = menu_height(sub.children)
+        let at = submenu_at(cx, x, y, w, menu_row_y(items, open_sub), sw, sh)
+        let parent_idx = open_sub
+        let close_sub = fn() {
+            cx.put_num(sub_id, -1.0)
+            cx.focus("{key}.opt{parent_idx}")
+        }
+        menu_popup(cx, "{key}.sub{parent_idx}", sub.children, at.x, at.y, sw, depth + 1, scrim_y, close_all, close_sub, close_sub, fn() {})
+    }
+}
+
 // A drop-down: shows `options[selected]` (or the `.hint(..)` when `selected` is out of range)
 // and opens a list below (above, near the bottom of the window). Click or Enter/Space on the
 // trigger opens; Up/Down move; Enter/Space/click choose and call `on_change(index)`; Esc or a
@@ -636,7 +828,8 @@ pub fn select(cx: gui.Cx, options: List[str], selected: int, on_change: fn(int))
     })
 }
 
-// A button that opens a menu of `items` (`ui.menu_item`, `ui.menu_danger`, `ui.menu_separator`).
+// A button that opens a menu of `items` (`ui.menu_item`, `ui.menu_item_key`, `ui.menu_check`,
+// `ui.menu_submenu`, `ui.menu_danger`, `ui.menu_separator`).
 // Styled like `ui.button` (`.ghost()`, `.primary()`, `.sm()` ...).
 pub fn menu(cx: gui.Cx, label: str, items: List[MenuItem]) -> gui.El {
     return gui.component("row", fn(e: gui.El) {
@@ -646,40 +839,31 @@ pub fn menu(cx: gui.Cx, label: str, items: List[MenuItem]) -> gui.El {
         track_rect(cx, e, "r:{key}")
         let close = fn() {
             cx.put_flag(open_id, false)
+            cx.put_num("sub:{key}", -1.0)
             cx.focus(key)
         }
         e.on_press(run_h(cx, fn() {
             if cx.get_flag(open_id) {
                 close()
             } else {
-                let mut j = 0
-                while j < items.len() && items[j].kind != "item" && items[j].kind != "danger" {
-                    j += 1
-                }
+                let j = first_live_menu(items)
                 cx.put_num("hi:{key}", float(j))
+                cx.put_num("sub:{key}", -1.0)
                 cx.put_flag(open_id, true)
                 cx.focus("{key}.opt{j}")
             }
         }))
         if !e.is_disabled() && cx.get_flag(open_id) {
             let r = rect_of(cx, "r:{key}")
-            menu_layer(cx, key, items, r, close)
+            menu_layer(cx, key, items, r, 0.0, close, fn() {}, fn() {})
         }
     })
 }
 
-fn menu_layer(cx: gui.Cx, key: str, items: List[MenuItem], anchor: gui.Rect, close: fn()) {
-    let labels: List[str] = []
-    let kinds: List[str] = []
-    for it in items {
-        labels.push(it.label)
-        kinds.push(it.kind)
-    }
-    let at = popup_at(cx, anchor, 180.0, popup_height(kinds))
-    popup_list(cx, key, labels, kinds, -1, at.x, at.y, 180.0, fn(i: int) {
-        close()
-        items[i].run()
-    }, close)
+fn menu_layer(cx: gui.Cx, key: str, items: List[MenuItem], anchor: gui.Rect, scrim_y: float, close: fn(), on_left: fn(), on_right: fn()) {
+    let w = menu_width(items)
+    let at = popup_at(cx, anchor, w, menu_height(items))
+    menu_popup(cx, key, items, at.x, at.y, w, 0, scrim_y, close, close, on_left, on_right)
 }
 
 // A menu at a point of the window (a context menu: open it where the user pointed). Call it on
@@ -687,30 +871,140 @@ fn menu_layer(cx: gui.Cx, key: str, items: List[MenuItem], anchor: gui.Rect, clo
 // after an item was chosen.
 pub fn popup_menu(cx: gui.Cx, key: str, open: bool, x: float, y: float, items: List[MenuItem], on_close: fn()) {
     if !open {
+        if cx.get_str("focus.popup", "") == key {
+            cx.put_str("focus.popup", "")
+        }
         return
     }
     let close = fn() {
+        cx.put_num("sub:{key}", -1.0)
+        cx.put_str("focus.popup", "")
         on_close()
     }
-    let labels: List[str] = []
-    let kinds: List[str] = []
-    for it in items {
-        labels.push(it.label)
-        kinds.push(it.kind)
-    }
-    let at = popup_at(cx, gui.Rect { x: x, y: y - 4.0, w: 0.0, h: 0.0 }, 180.0, popup_height(kinds))
-    popup_list(cx, key, labels, kinds, -1, at.x, at.y, 180.0, fn(i: int) {
-        close()
-        items[i].run()
-    }, close)
-    let mut j = 0
-    while j < items.len() && items[j].kind != "item" && items[j].kind != "danger" {
-        j += 1
-    }
+    let w = menu_width(items)
+    let at = popup_at(cx, gui.Rect { x: x, y: y - 4.0, w: 0.0, h: 0.0 }, w, menu_height(items))
+    menu_popup(cx, key, items, at.x, at.y, w, 0, 0.0, close, close, fn() {}, fn() {})
+    let j = first_live_menu(items)
     if cx.get_str("focus.popup", "") != key {
         cx.put_str("focus.popup", key)
+        cx.put_num("hi:{key}", float(j))
         cx.focus("{key}.opt{j}")
     }
+}
+
+// Attaches a right-click context menu to `target` (which needs a `.key()`). Returns `target`.
+pub fn context_menu(cx: gui.Cx, target: gui.El, items: List[MenuItem]) -> gui.El {
+    let key = target.key_str()
+    if key == "" {
+        return target
+    }
+    let open_id = "ctx:{key}"
+    let mk = "{key}.ctx"
+    target.on_context_menu(fn(x: float, y: float) {
+        cx.put_num("{open_id}.x", x)
+        cx.put_num("{open_id}.y", y)
+        cx.put_num("sub:{mk}", -1.0)
+        cx.put_str("focus.popup", "")
+        cx.set_flag(open_id, true)
+    })
+    popup_menu(
+        cx,
+        mk,
+        cx.get_flag(open_id),
+        cx.get_num("{open_id}.x", 0.0),
+        cx.get_num("{open_id}.y", 0.0),
+        items,
+        fn() {
+            cx.put_num("sub:{mk}", -1.0)
+            cx.set_flag(open_id, false)
+        },
+    )
+    return target
+}
+
+// One top-level entry of `ui.menubar`.
+pub struct MenuSection {
+    pub label: str
+    pub items: List[MenuItem]
+}
+
+pub fn menu_section(label: str, items: List[MenuItem]) -> MenuSection => MenuSection { label: label, items: items }
+
+// An in-window horizontal menu bar. Click a section to open it; while one is open, hovering
+// another switches straight to it, and Left/Right arrows move between sections.
+pub fn menubar(cx: gui.Cx, sections: List[MenuSection]) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let n = sections.len()
+        let active_id = "mb:{key}"
+        let open_idx = int(cx.get_num(active_id, -1.0))
+        let bar = gui.row().key("{key}.bar").h(30.0).shrink(0.0).px(t.s2).gap(2.0).align("center")
+            .fill(t.surface).role("toolbar")
+        let close = fn() {
+            let cur = int(cx.get_num(active_id, -1.0))
+            cx.put_num(active_id, -1.0)
+            if cur >= 0 && cur < n {
+                cx.put_num("sub:{key}.m{cur}", -1.0)
+                cx.focus("{key}.sec{cur}")
+            }
+        }
+        let open_at = fn(idx: int) {
+            if idx < 0 || idx >= n {
+                return
+            }
+            let first = first_live_menu(sections[idx].items)
+            cx.put_num(active_id, float(idx))
+            cx.put_num("hi:{key}.m{idx}", float(first))
+            cx.put_num("sub:{key}.m{idx}", -1.0)
+            cx.focus("{key}.m{idx}.opt{first}")
+        }
+        for i in 0..n {
+            let sec = sections[i]
+            let sk = "{key}.sec{i}"
+            let is_open = open_idx == i
+            let hov = cx.get_flag("h:{sk}")
+            let btn = gui.row().key(sk).h(24.0).px(10.0).shrink(0.0).align("center").radius(t.r_sm)
+                .fill(if is_open || hov { t.surface_hover } else { "#00000000" })
+                .cursor("pointer").role("button").label(sec.label).focusable(true)
+            btn.child(gui.text(sec.label).size(t.t_sm).weight(500).color(if is_open || hov { t.text } else { t.text_muted }))
+            track_rect(cx, btn, "r:{sk}")
+            btn.on_hover(fn(h: bool) {
+                cx.set_flag("h:{sk}", h)
+                let cur = int(cx.get_num(active_id, -1.0))
+                if h && cur >= 0 && cur != i {
+                    open_at(i)
+                    cx.notify()
+                }
+            })
+            let toggle = run_h(cx, fn() {
+                if int(cx.get_num(active_id, -1.0)) == i {
+                    close()
+                } else {
+                    open_at(i)
+                }
+            })
+            btn.on_press(toggle)
+            btn.on_action("ui.activate", toggle)
+            bar.child(btn)
+        }
+        e.shrink(0.0).child(bar).child(divider(cx).key("{key}.line"))
+        if open_idx >= 0 && open_idx < n {
+            let r = rect_of(cx, "r:{key}.sec{open_idx}")
+            let prev = if open_idx > 0 { open_idx - 1 } else { n - 1 }
+            let next = if open_idx + 1 < n { open_idx + 1 } else { 0 }
+            menu_layer(
+                cx,
+                "{key}.m{open_idx}",
+                sections[open_idx].items,
+                r,
+                r.y + r.h + 4.0,
+                close,
+                fn() { open_at(prev) },
+                fn() { open_at(next) },
+            )
+        }
+    })
 }
 
 // ---- tabs, list ----
@@ -1044,6 +1338,798 @@ impl Toasts {
         let y = clamp_f(cx.window_h() - h - 16.0, 8.0, 100000.0)
         cx.overlay(stack.absolute(x, y))
     }
+}
+
+// ---- numeric helpers ----
+
+fn round_i(v: float) -> int {
+    return if v >= 0.0 { int(v + 0.5) } else { int(v - 0.5) }
+}
+
+fn quantize_step(v: float, min: float, max: float, step: float) -> float {
+    let clamped = clamp_f(v, min, max)
+    if step <= 0.0 {
+        return clamped
+    }
+    let snapped = min + float(round_i((clamped - min) / step)) * step
+    return clamp_f(snapped, min, max)
+}
+
+fn fmt_num(v: float) -> str {
+    let r = float(round_i(v))
+    if (v - r).abs() < 0.0001 {
+        return "{round_i(v)}"
+    }
+    let t = round_i(v * 100.0)
+    let sign = if t < 0 { "-" } else { "" }
+    let a = if t < 0 { -t } else { t }
+    let whole = a / 100
+    let frac = a % 100
+    if frac % 10 == 0 {
+        return "{sign}{whole}.{frac / 10}"
+    }
+    let fs = if frac < 10 { "0{frac}" } else { "{frac}" }
+    return "{sign}{whole}.{fs}"
+}
+
+// ---- radio group ----
+
+// A group of mutually exclusive options. Vertical by default; `.horizontal()` puts them in a row.
+// Click or press Enter/Space to choose; arrows move between options. Respects `.disabled()`.
+pub fn radio_group(cx: gui.Cx, options: List[str], selected: int, on_change: fn(int)) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let dis = e.is_disabled()
+        let horiz = e.get_opt("orient") == "h"
+        let n = options.len()
+        let list = if horiz { gui.row().gap(t.s4).align("center").wrap() } else { gui.col().gap(t.s2) }
+        list.key("{key}.group").role("group")
+        for i in 0..n {
+            let opt_key = "{key}.opt{i}"
+            let on = i == selected
+            let hov = !dis && cx.get_flag("h:{opt_key}")
+            let ring_bc = if dis {
+                t.border
+            } else if on {
+                t.accent
+            } else if hov {
+                t.text_faint
+            } else {
+                t.border_strong
+            }
+            let circle = gui.row().w(16.0).h(16.0).shrink(0.0).radius(8.0)
+                .fill(if dis { t.bg_disabled } else { t.surface })
+                .border(if on { 2.0 } else { 1.0 }, ring_bc)
+                .align("center").justify("center")
+            if on {
+                circle.child(gui.col().w(8.0).h(8.0).radius(4.0).fill(if dis { t.text_disabled } else { t.accent }))
+            }
+            let row = gui.row().key(opt_key).gap(t.s2).align("center")
+                .cursor(if dis { "not_allowed" } else { "pointer" })
+                .role("radio").label(options[i]).focusable(!dis)
+            row.child(circle)
+            row.child(gui.text(options[i]).size(t.t_md).color(if dis { t.text_disabled } else { t.text }))
+            if !dis {
+                row.on_hover(fn(h: bool) {
+                    cx.set_flag("h:{opt_key}", h)
+                })
+                row.on_focus(fn(f: bool) {
+                    if f {
+                        cx.put_str("focus.last", opt_key)
+                    }
+                })
+                let pick = run_h(cx, fn() {
+                    on_change(i)
+                })
+                row.on_press(pick)
+                row.on_action("ui.activate", pick)
+                let move_prev = run_h(cx, fn() {
+                    let prev = if i > 0 { i - 1 } else { n - 1 }
+                    on_change(prev)
+                    cx.focus("{key}.opt{prev}")
+                })
+                let move_next = run_h(cx, fn() {
+                    let next = if i + 1 < n { i + 1 } else { 0 }
+                    on_change(next)
+                    cx.focus("{key}.opt{next}")
+                })
+                if horiz {
+                    row.on_action("ui.left", move_prev)
+                    row.on_action("ui.right", move_next)
+                } else {
+                    row.on_action("ui.up", move_prev)
+                    row.on_action("ui.down", move_next)
+                }
+            }
+            list.child(row)
+        }
+        e.child(list)
+    })
+}
+
+// ---- slider ----
+
+// A horizontal slider in `[min, max]`. Drag or click the track to set `value`; Left/Down and
+// Right/Up nudge by `.step(v)` (default `(max - min) / 20`). Respects `.disabled()`.
+pub fn slider(cx: gui.Cx, value: float, min: float, max: float, on_change: fn(float)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let dis = e.is_disabled()
+        let span = if max > min { max - min } else { 1.0 }
+        let raw_step = str.parse_float(e.get_opt("step")) or 0.0
+        let step_key = if raw_step > 0.0 { raw_step } else { span / 20.0 }
+        let cur = clamp_f(value, min, max)
+        let frac = (cur - min) / span
+        let hov = track(cx, e)
+        let tid = "r:{key}.track"
+        let track_el = gui.stack().key("{key}.track").grow(1.0).h(20.0).align("center")
+            .cursor(if dis { "not_allowed" } else { "pointer" })
+        track_rect(cx, track_el, tid)
+        let bg_bar = gui.row().h(6.0).w_full().radius(3.0).fill(if dis { t.bg_disabled } else { t.surface_active })
+            .align("center")
+        let fill_bar = gui.col().h(6.0).w_frac(frac).radius(3.0).fill(if dis { t.text_disabled } else { t.accent })
+        bg_bar.child(fill_bar)
+        track_el.child(bg_bar)
+        let tr = rect_of(cx, tid)
+        let thumb_x = if tr.w > 16.0 { (tr.w - 16.0) * frac } else { 0.0 }
+        let thumb = gui.col().key("{key}.thumb").absolute(thumb_x, 2.0).w(16.0).h(16.0).radius(8.0)
+            .fill(if dis { t.bg_disabled } else { t.raised })
+            .border(if hov { 2.0 } else { 1.5 }, if dis { t.border } else { t.accent })
+        track_el.child(thumb)
+        if !dis {
+            track_el.on_drag(fn(d: gui.Drag) {
+                let r = rect_of(cx, tid)
+                let w = if r.w > 0.0 { r.w } else { 1.0 }
+                let ratio = clamp_f((d.wx - r.x) / w, 0.0, 1.0)
+                let next = quantize_step(min + ratio * span, min, max, raw_step)
+                if next != cur {
+                    on_change(next)
+                }
+                cx.notify()
+            })
+            e.on_action("ui.left", run_h(cx, fn() {
+                on_change(clamp_f(cur - step_key, min, max))
+            }))
+            e.on_action("ui.down", run_h(cx, fn() {
+                on_change(clamp_f(cur - step_key, min, max))
+            }))
+            e.on_action("ui.right", run_h(cx, fn() {
+                on_change(clamp_f(cur + step_key, min, max))
+            }))
+            e.on_action("ui.up", run_h(cx, fn() {
+                on_change(clamp_f(cur + step_key, min, max))
+            }))
+        }
+        e.h(24.0).min_w(120.0).align("center").focusable(!dis).role("group").label("slider")
+        e.child(track_el)
+    })
+}
+
+// ---- number input ----
+
+// A numeric stepper with `-` / value / `+` controls, clamped to `[min, max]`. Up/Down nudge by
+// `step`. Respects `.disabled()`.
+pub fn number_input(cx: gui.Cx, value: float, min: float, max: float, step: float, on_change: fn(float)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let dis = e.is_disabled()
+        let cur = clamp_f(value, min, max)
+        let st = if step > 0.0 { step } else { 1.0 }
+        let dec_dis = dis || cur <= min
+        let inc_dis = dis || cur >= max
+        let dec_hov = !dec_dis && cx.get_flag("h:{key}.dec")
+        let inc_hov = !inc_dis && cx.get_flag("h:{key}.inc")
+        let dec = gui.row().key("{key}.dec").w(30.0).h_full().shrink(0.0).align("center").justify("center")
+            .fill(if dec_hov { t.surface_hover } else { "#00000000" })
+            .cursor(if dec_dis { "not_allowed" } else { "pointer" })
+            .role("button").label("Decrement").focusable(!dec_dis)
+        dec.child(gui.text("−").size(t.t_md).weight(600).color(if dec_dis { t.text_disabled } else { t.text }))
+        let val = gui.row().key("{key}.val").grow(1.0).h_full().px(t.s3).align("center").justify("center")
+            .child(gui.text(fmt_num(cur)).size(t.t_md).color(if dis { t.text_disabled } else { t.text }))
+        let inc = gui.row().key("{key}.inc").w(30.0).h_full().shrink(0.0).align("center").justify("center")
+            .fill(if inc_hov { t.surface_hover } else { "#00000000" })
+            .cursor(if inc_dis { "not_allowed" } else { "pointer" })
+            .role("button").label("Increment").focusable(!inc_dis)
+        inc.child(gui.text("+").size(t.t_md).weight(600).color(if inc_dis { t.text_disabled } else { t.text }))
+        let do_dec = run_h(cx, fn() {
+            let next = clamp_f(cur - st, min, max)
+            if next != cur {
+                on_change(next)
+            }
+        })
+        let do_inc = run_h(cx, fn() {
+            let next = clamp_f(cur + st, min, max)
+            if next != cur {
+                on_change(next)
+            }
+        })
+        if !dec_dis {
+            dec.on_hover(fn(h: bool) { cx.set_flag("h:{key}.dec", h) })
+            dec.on_press(do_dec)
+            dec.on_action("ui.activate", do_dec)
+        }
+        if !inc_dis {
+            inc.on_hover(fn(h: bool) { cx.set_flag("h:{key}.inc", h) })
+            inc.on_press(do_inc)
+            inc.on_action("ui.activate", do_inc)
+        }
+        if !dis {
+            e.on_action("ui.down", do_dec)
+            e.on_action("ui.up", do_inc)
+        }
+        e.h(t.h_md).min_w(112.0).fill(if dis { t.bg_disabled } else { t.surface }).radius(t.r_md)
+            .border(1.0, t.border_strong).align("center").focusable(!dis).role("group")
+        e.child(dec).child(vdivider(cx)).child(val).child(vdivider(cx)).child(inc)
+    })
+}
+
+// ---- combobox (searchable select) ----
+
+// A drop-down with a live filter input at the top. Case-insensitive substring match; Enter picks
+// the highlighted match, Esc or a click outside closes and clears the search.
+pub fn combobox(cx: gui.Cx, options: List[str], selected: int, on_change: fn(int)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let dis = e.is_disabled()
+        let open_id = "o:{key}"
+        let q_id = "q:{key}"
+        let hi_id = "hi:{key}"
+        let open = !dis && cx.get_flag(open_id)
+        let hov = track(cx, e)
+        let valid = selected >= 0 && selected < options.len()
+        let current = if valid { options[selected] } else { opt_or(e, "hint", "Search...") }
+        let mut bc = t.border_strong
+        if open {
+            bc = t.focus_ring
+        } else if hov {
+            bc = t.text_faint
+        }
+        e.h(t.h_md).px(t.s3).gap(8.0).align("center").fill(if dis { t.bg_disabled } else { t.surface })
+        e.radius(t.r_md).border(1.0, bc).cursor(if dis { "not_allowed" } else { "pointer" })
+        e.role("button").label(current).focusable(!dis).opt("activate", "1")
+        track_rect(cx, e, "r:{key}")
+        let fg = if dis { t.text_disabled } else if valid { t.text } else { t.text_faint }
+        e.child(gui.text(current).size(t.t_md).color(fg).grow(1.0).truncate())
+        e.child(gui.text("▾").size(t.t_md).color(t.text_muted))
+        let close = fn() {
+            cx.put_flag(open_id, false)
+            cx.put_str(q_id, "")
+            cx.focus(key)
+        }
+        if !dis {
+            e.on_press(run_h(cx, fn() {
+                if cx.get_flag(open_id) {
+                    close()
+                } else {
+                    cx.put_str(q_id, "")
+                    cx.put_num(hi_id, 0.0)
+                    cx.put_flag(open_id, true)
+                    cx.focus("{key}.search")
+                }
+            }))
+        }
+        if open {
+            let query = cx.get_str(q_id, "")
+            let q = query.trim().to_lower()
+            let idxs: List[int] = []
+            for i in 0..options.len() {
+                if q == "" || options[i].to_lower().contains(q) {
+                    idxs.push(i)
+                }
+            }
+            let n = idxs.len()
+            let hi = if n > 0 { clamp_i(int(cx.get_num(hi_id, 0.0)), 0, n - 1) } else { -1 }
+            let r = rect_of(cx, "r:{key}")
+            let w = if r.w < 180.0 { 180.0 } else { r.w }
+            let body_h = if n > 0 { float(n) * row_h() } else { row_h() }
+            let pop_h = 46.0 + (if body_h > 220.0 { 220.0 } else { body_h })
+            let at = popup_at(cx, r, w, pop_h)
+            let pop = gui.col().key("{key}.pop").absolute(at.x, at.y).w(w).pad(4.0).gap(4.0)
+                .fill(t.raised).radius(t.r_md).border(1.0, t.border_strong).role("listbox")
+            pop.on_press(gui.Handler { run: fn() {} })
+            pop.on_action("ui.close", run_h(cx, close))
+            pop.on_action("ui.down", run_h(cx, fn() {
+                if n > 0 {
+                    let next = clamp_i(hi + 1, 0, n - 1)
+                    cx.put_num(hi_id, float(next))
+                    cx.focus("{key}.opt{next}")
+                }
+            }))
+            pop.on_action("ui.up", run_h(cx, fn() {
+                if n > 0 {
+                    let prev = clamp_i(hi - 1, 0, n - 1)
+                    cx.put_num(hi_id, float(prev))
+                    cx.focus("{key}.opt{prev}")
+                }
+            }))
+            let inp = gui.input().key("{key}.search").value(query).placeholder("Filter...")
+                .h(30.0).px(8.0).fill(t.surface).radius(t.r_sm).border(1.0, t.border)
+                .color(t.text).size(t.t_sm)
+            inp.on_input(fn(v: str) {
+                cx.put_num(hi_id, 0.0)
+                cx.set_str(q_id, v)
+            })
+            inp.on_submit(fn(v: str) {
+                if hi >= 0 && hi < n {
+                    on_change(idxs[hi])
+                    close()
+                    cx.notify()
+                }
+            })
+            pop.child(inp)
+            let list = gui.col().key("{key}.list").scroll("vertical").max_h(220.0)
+            if n == 0 {
+                list.child(gui.row().h(row_h()).px(8.0).align("center")
+                    .child(gui.text("No matches").size(t.t_sm).color(t.text_muted)))
+            } else {
+                for fi in 0..n {
+                    let oi = idxs[fi]
+                    let lit = fi == hi
+                    let row = gui.row().key("{key}.opt{fi}").h(row_h()).shrink(0.0).px(8.0).gap(8.0)
+                        .align("center").radius(t.r_sm).cursor("pointer")
+                        .fill(if lit { t.surface_hover } else { "#00000000" })
+                        .role("option").label(options[oi]).focusable(true)
+                    row.child(gui.text(options[oi]).size(t.t_md).color(t.text).grow(1.0).truncate())
+                    if oi == selected {
+                        row.child(gui.text("✓").size(t.t_sm).weight(700).color(t.accent_text))
+                    }
+                    row.on_hover(fn(h: bool) {
+                        if h {
+                            cx.set_num(hi_id, float(fi))
+                        }
+                    })
+                    let choose = run_h(cx, fn() {
+                        on_change(oi)
+                        close()
+                    })
+                    row.on_press(choose)
+                    row.on_action("ui.activate", choose)
+                    list.child(row)
+                }
+            }
+            pop.child(list)
+            cx.overlay(scrim(cx, key, false, close).transition(gui.no_transition()))
+            cx.overlay(pop)
+        }
+    })
+}
+
+// ---- tree view ----
+
+pub struct TreeNode {
+    pub id: str
+    pub label: str
+    pub children: List[TreeNode] = []
+}
+
+pub fn tree_node(id: str, label: str, children: List[TreeNode]) -> TreeNode {
+    return TreeNode { id: id, label: label, children: children }
+}
+
+pub fn tree_leaf(id: str, label: str) -> TreeNode {
+    return TreeNode { id: id, label: label }
+}
+
+struct FlatNode {
+    id: str
+    label: str
+    depth: int
+    has_kids: bool
+    expanded: bool
+}
+
+fn flatten_tree(cx: gui.Cx, key: str, nodes: List[TreeNode], depth: int, out: List[FlatNode]) {
+    for node in nodes {
+        let has_kids = node.children.len() > 0
+        let exp = has_kids && cx.get_flag("tr:{key}:{node.id}")
+        out.push(FlatNode { id: node.id, label: node.label, depth: depth, has_kids: has_kids, expanded: exp })
+        if exp {
+            flatten_tree(cx, key, node.children, depth + 1, out)
+        }
+    }
+}
+
+// A collapsible tree view. Expanded state is stored in `cx` under the tree's `.key()`.
+// Up/Down move between visible nodes, Right expands, Left collapses.
+pub fn tree(cx: gui.Cx, nodes: List[TreeNode], selected: str, on_select: fn(str)) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let flat: List[FlatNode] = []
+        flatten_tree(cx, key, nodes, 0, flat)
+        let n = flat.len()
+        e.scroll("vertical").pad(4.0).gap(1.0).fill(t.surface).radius(t.r_md).border(1.0, t.border)
+            .role("list").instant()
+        for i in 0..n {
+            let item = flat[i]
+            let nid = item.id
+            let rk = "{key}.node.{nid}"
+            let on = nid == selected
+            let hov = cx.get_flag("h:{rk}")
+            let row = gui.row().key(rk).shrink(0.0).h(26.0).pl(float(item.depth) * 16.0 + 4.0).pr(8.0)
+                .gap(4.0).align("center").radius(t.r_sm).cursor("pointer")
+                .fill(if on { t.accent_soft } else if hov { t.surface_hover } else { "#00000000" })
+                .role("option").label(item.label).focusable(true)
+            if item.has_kids {
+                let tog = gui.row().key("{key}.tog.{nid}").w(18.0).h(18.0).shrink(0.0)
+                    .align("center").justify("center").radius(t.r_sm).cursor("pointer")
+                    .role("button").label(if item.expanded { "Collapse" } else { "Expand" })
+                tog.child(gui.text(if item.expanded { "▾" } else { "▸" }).size(t.t_sm).color(t.text_muted))
+                tog.on_press(run_h(cx, fn() {
+                    let cur = cx.get_flag("tr:{key}:{nid}")
+                    cx.put_flag("tr:{key}:{nid}", !cur)
+                }))
+                row.child(tog)
+            } else {
+                row.child(gui.col().w(18.0).shrink(0.0))
+            }
+            row.child(gui.text(item.label).size(t.t_md).color(if on { t.accent_text } else { t.text }).grow(1.0).truncate())
+            row.on_hover(fn(h: bool) {
+                cx.set_flag("h:{rk}", h)
+            })
+            let choose = run_h(cx, fn() {
+                on_select(nid)
+            })
+            row.on_press(choose)
+            row.on_action("ui.activate", choose)
+            row.on_action("ui.down", run_h(cx, fn() {
+                if i + 1 < n {
+                    let next = flat[i + 1].id
+                    on_select(next)
+                    cx.focus("{key}.node.{next}")
+                }
+            }))
+            row.on_action("ui.up", run_h(cx, fn() {
+                if i > 0 {
+                    let prev = flat[i - 1].id
+                    on_select(prev)
+                    cx.focus("{key}.node.{prev}")
+                }
+            }))
+            if item.has_kids {
+                row.on_action("ui.right", run_h(cx, fn() {
+                    cx.put_flag("tr:{key}:{nid}", true)
+                }))
+                row.on_action("ui.left", run_h(cx, fn() {
+                    cx.put_flag("tr:{key}:{nid}", false)
+                }))
+            }
+            e.child(row)
+        }
+    })
+}
+
+// ---- sortable table ----
+
+pub struct TableCol {
+    pub title: str
+    pub width: float = 0.0
+    pub sortable: bool = true
+}
+
+pub fn table_col(title: str, width: float) -> TableCol => TableCol { title: title, width: width }
+
+// A table with clickable sortable column headers and selectable scrolling rows.
+pub fn table(cx: gui.Cx, columns: List[TableCol], rows: List[List[str]], sort_col: int, sort_asc: bool, selected: int, on_sort: fn(int, bool), on_select: fn(int)) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let ncols = columns.len()
+        let nrows = rows.len()
+        e.fill(t.surface).radius(t.r_md).border(1.0, t.border).role("list")
+        let head = gui.row().key("{key}.head").h(32.0).shrink(0.0).px(8.0).gap(8.0).align("center")
+            .fill(t.surface_active)
+        for c in 0..ncols {
+            let col = columns[c]
+            let ck = "{key}.col{c}"
+            let cell = gui.row().key(ck).h(26.0).gap(4.0).align("center")
+            if col.width > 0.0 {
+                cell.w(col.width).shrink(0.0)
+            } else {
+                cell.grow(1.0)
+            }
+            let arrow = if c == sort_col { if sort_asc { " ▲" } else { " ▼" } } else { "" }
+            cell.child(gui.text("{col.title}{arrow}").size(t.t_sm).weight(600).color(t.text_muted).truncate())
+            if col.sortable {
+                cell.cursor("pointer").role("button").label(col.title)
+                cell.on_press(run_h(cx, fn() {
+                    if c == sort_col {
+                        on_sort(c, !sort_asc)
+                    } else {
+                        on_sort(c, true)
+                    }
+                }))
+            }
+            head.child(cell)
+        }
+        let body = gui.col().key("{key}.body").grow(1.0).scroll("vertical").pad(4.0).gap(1.0).focusable(true)
+        body.on_action("ui.down", run_h(cx, fn() {
+            let next = clamp_i(selected + 1, 0, nrows - 1)
+            if nrows > 0 && next != selected {
+                on_select(next)
+                cx.scroll_into_view("{key}.row{next}")
+            }
+        }))
+        body.on_action("ui.up", run_h(cx, fn() {
+            let prev = clamp_i(selected - 1, 0, nrows - 1)
+            if nrows > 0 && prev != selected {
+                on_select(prev)
+                cx.scroll_into_view("{key}.row{prev}")
+            }
+        }))
+        for r in 0..nrows {
+            let rk = "{key}.row{r}"
+            let on = r == selected
+            let hov = cx.get_flag("h:{rk}")
+            let row = gui.row().key(rk).shrink(0.0).min_h(row_h()).px(4.0).gap(8.0).align("center")
+                .radius(t.r_sm).cursor("pointer")
+                .fill(if on { t.accent_soft } else if hov { t.surface_hover } else { "#00000000" })
+                .role("option")
+            let cells = rows[r]
+            for c in 0..ncols {
+                let col = columns[c]
+                let txt = if c < cells.len() { cells[c] } else { "" }
+                let cell = gui.row().align("center")
+                if col.width > 0.0 {
+                    cell.w(col.width).shrink(0.0)
+                } else {
+                    cell.grow(1.0)
+                }
+                cell.child(gui.text(txt).size(t.t_sm).color(t.text).truncate())
+                row.child(cell)
+            }
+            row.on_hover(fn(h: bool) {
+                cx.set_flag("h:{rk}", h)
+            })
+            row.on_press(run_h(cx, fn() {
+                on_select(r)
+                cx.focus("{key}.body")
+            }))
+            body.child(row)
+        }
+        e.child(head).child(divider(cx)).child(body)
+    })
+}
+
+// ---- breadcrumbs ----
+
+// A horizontal path trail; ancestors are clickable buttons, the last entry is the current location.
+pub fn breadcrumbs(cx: gui.Cx, items: List[str], on_click: fn(int)) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let n = items.len()
+        e.gap(6.0).align("center").wrap().role("navigation")
+        for i in 0..n {
+            if i > 0 {
+                e.child(gui.text("/").size(t.t_sm).color(t.text_faint))
+            }
+            let ik = "{key}.item{i}"
+            let last = i == n - 1
+            if last {
+                e.child(gui.text(items[i]).key(ik).size(t.t_sm).weight(600).color(t.text))
+            } else {
+                let hov = cx.get_flag("h:{ik}")
+                let btn = gui.row().key(ik).px(4.0).py(2.0).radius(t.r_sm).cursor("pointer")
+                    .fill(if hov { t.surface_hover } else { "#00000000" })
+                    .role("link").label(items[i]).focusable(true)
+                btn.child(gui.text(items[i]).size(t.t_sm).color(if hov { t.text } else { t.text_muted }))
+                btn.on_hover(fn(h: bool) { cx.set_flag("h:{ik}", h) })
+                let nav = run_h(cx, fn() { on_click(i) })
+                btn.on_press(nav)
+                btn.on_action("ui.activate", nav)
+                e.child(btn)
+            }
+        }
+    })
+}
+
+// ---- accordion ----
+
+// A collapsible section with a clickable header and `body` shown while `open` is true.
+pub fn accordion(cx: gui.Cx, title: str, open: bool, on_toggle: fn(bool), body: gui.El) -> gui.El {
+    return gui.component("col", fn(e: gui.El) {
+        let t = cx.theme()
+        let key = e.key_str()
+        let hk = "{key}.head"
+        let hov = cx.get_flag("h:{hk}")
+        let head = gui.row().key(hk).h(t.h_md).px(t.s3).gap(t.s2).align("center")
+            .fill(if hov { t.surface_hover } else { t.surface })
+            .cursor("pointer").role("button").label(title).focusable(true)
+        head.child(gui.text(if open { "▾" } else { "▸" }).size(t.t_sm).color(t.text_muted))
+        head.child(gui.text(title).size(t.t_md).weight(500).color(t.text).grow(1.0).truncate())
+        head.on_hover(fn(h: bool) { cx.set_flag("h:{hk}", h) })
+        let toggle = run_h(cx, fn() { on_toggle(!open) })
+        head.on_press(toggle)
+        head.on_action("ui.activate", toggle)
+        e.fill(t.surface).radius(t.r_md).border(1.0, t.border).child(head)
+        if open {
+            e.child(divider(cx))
+            e.child(gui.col().key("{key}.body").pad(t.s3).child(body))
+        }
+    })
+}
+
+// ---- progress bar ----
+
+// A determinate horizontal progress bar for `value` in `0.0..=1.0`. Supports `.success()`,
+// `.warning()`, `.danger()`.
+pub fn progress(cx: gui.Cx, value: float) -> gui.El {
+    return gui.component("row", fn(e: gui.El) {
+        let t = cx.theme()
+        let v = clamp_f(value, 0.0, 1.0)
+        let variant = opt_or(e, "variant", "accent")
+        let mut bar_color = t.accent
+        if variant == "success" {
+            bar_color = t.success
+        } else if variant == "warning" {
+            bar_color = t.warning
+        } else if variant == "danger" {
+            bar_color = t.danger
+        }
+        e.h(8.0).shrink(0.0).radius(4.0).fill(t.surface_active).role("status")
+            .child(gui.col().h_full().w_frac(v).radius(4.0).fill(bar_color))
+    })
+}
+
+// ---- popover ----
+
+// Anchors arbitrary `content` in a raised overlay under `anchor` while `open` is true.
+// Esc or clicking outside calls `on_close`. Returns `anchor`.
+pub fn popover(cx: gui.Cx, key: str, open: bool, anchor: gui.El, content: gui.El, on_close: fn()) -> gui.El {
+    track_rect(cx, anchor, "r:{key}")
+    if !open {
+        return anchor
+    }
+    let t = cx.theme()
+    let r = rect_of(cx, "r:{key}")
+    let at = popup_at(cx, r, 260.0, 180.0)
+    let close = run_h(cx, on_close)
+    let pop = gui.col().key("{key}.pop").absolute(at.x, at.y).min_w(200.0).pad(t.s3)
+        .fill(t.raised).radius(t.r_md).border(1.0, t.border_strong).role("dialog").focusable(true)
+    pop.on_press(gui.Handler { run: fn() {} })
+    pop.transition(gui.offset_in(0.0, -4.0).timed(0.16, 0.0))
+    pop.on_action("ui.close", close)
+    pop.child(content)
+    cx.overlay(scrim(cx, key, false, on_close).transition(gui.no_transition()))
+    cx.overlay(pop)
+    return anchor
+}
+
+// ---- command palette ----
+
+pub struct CommandItem {
+    pub label: str
+    pub group: str = ""
+    pub shortcut: str = ""
+    pub run: fn()
+}
+
+pub fn command_item(label: str, shortcut: str, run: fn()) -> CommandItem {
+    return CommandItem { label: label, shortcut: shortcut, run: run }
+}
+
+// A modal top-centered command launcher with live filtering, group labels, and shortcuts.
+// Call on every render; renders nothing while `open` is false.
+pub fn command_palette(cx: gui.Cx, key: str, open: bool, items: List[CommandItem], on_close: fn()) {
+    let was = "w:{key}"
+    let q_id = "q:{key}"
+    let hi_id = "hi:{key}"
+    if !open {
+        if cx.get_flag(was) {
+            cx.put_flag(was, false)
+            cx.put_str(q_id, "")
+            cx.put_num(hi_id, 0.0)
+            let back = cx.get_str("{key}.back", "")
+            if back != "" {
+                cx.focus(back)
+            }
+        }
+        return
+    }
+    let t = cx.theme()
+    if !cx.get_flag(was) {
+        cx.put_flag(was, true)
+        cx.put_str("{key}.back", cx.get_str("focus.last", ""))
+        cx.put_str(q_id, "")
+        cx.put_num(hi_id, 0.0)
+        cx.focus("{key}.search")
+    }
+    let query = cx.get_str(q_id, "")
+    let q = query.trim().to_lower()
+    let idxs: List[int] = []
+    for i in 0..items.len() {
+        let it = items[i]
+        if q == "" || it.label.to_lower().contains(q) || it.group.to_lower().contains(q) {
+            idxs.push(i)
+        }
+    }
+    let n = idxs.len()
+    let hi = if n > 0 { clamp_i(int(cx.get_num(hi_id, 0.0)), 0, n - 1) } else { -1 }
+    let close = fn() {
+        cx.put_flag(was, false)
+        cx.put_str(q_id, "")
+        on_close()
+    }
+    let card = gui.col().key("{key}.pop").w(520.0).pad(t.s2).gap(t.s2).fill(t.raised)
+        .radius(t.r_lg).border(1.0, t.border_strong).role("dialog").label("Command palette")
+    card.on_press(gui.Handler { run: fn() {} })
+    card.on_action("ui.close", run_h(cx, close))
+    card.on_action("ui.down", run_h(cx, fn() {
+        if n > 0 {
+            let next = clamp_i(hi + 1, 0, n - 1)
+            cx.put_num(hi_id, float(next))
+            cx.focus("{key}.opt{next}")
+        }
+    }))
+    card.on_action("ui.up", run_h(cx, fn() {
+        if n > 0 {
+            let prev = clamp_i(hi - 1, 0, n - 1)
+            cx.put_num(hi_id, float(prev))
+            cx.focus("{key}.opt{prev}")
+        }
+    }))
+    let inp = gui.input().key("{key}.search").value(query).placeholder("Type a command...")
+        .h(36.0).px(12.0).fill(t.surface).radius(t.r_md).border(1.0, t.border)
+        .color(t.text).size(t.t_md)
+    inp.on_input(fn(v: str) {
+        cx.put_num(hi_id, 0.0)
+        cx.set_str(q_id, v)
+    })
+    inp.on_submit(fn(v: str) {
+        if hi >= 0 && hi < n {
+            let cmd = items[idxs[hi]]
+            close()
+            cmd.run()
+            cx.notify()
+        }
+    })
+    card.child(inp)
+    let list = gui.col().key("{key}.list").scroll("vertical").max_h(300.0).gap(1.0)
+    if n == 0 {
+        list.child(gui.row().h(36.0).px(12.0).align("center")
+            .child(gui.text("No matching commands").size(t.t_sm).color(t.text_muted)))
+    } else {
+        for fi in 0..n {
+            let cmd = items[idxs[fi]]
+            let lit = fi == hi
+            let row = gui.row().key("{key}.opt{fi}").h(34.0).shrink(0.0).px(12.0).gap(8.0)
+                .align("center").radius(t.r_sm).cursor("pointer")
+                .fill(if lit { t.surface_hover } else { "#00000000" })
+                .role("option").label(cmd.label).focusable(true)
+            row.child(gui.text(cmd.label).size(t.t_md).color(t.text).grow(1.0).truncate())
+            if cmd.group != "" {
+                row.child(gui.text(cmd.group).size(t.t_sm).color(t.text_faint))
+            }
+            if cmd.shortcut != "" {
+                row.child(gui.text(cmd.shortcut).size(t.t_sm).color(t.text_muted))
+            }
+            row.on_hover(fn(h: bool) {
+                if h {
+                    cx.set_num(hi_id, float(fi))
+                }
+            })
+            let choose = run_h(cx, fn() {
+                close()
+                cmd.run()
+            })
+            row.on_press(choose)
+            row.on_action("ui.activate", choose)
+            list.child(row)
+        }
+    }
+    card.child(list)
+    card.transition(gui.scale_in(0.97).timed(0.18, 0.08))
+    let layer = gui.col().key("{key}.layer").absolute(0.0, 0.0).w_full().h_full().fill(t.overlay)
+        .align("center").pt(80.0).focusable(true).transition(gui.fade().timed(0.15, 0.0))
+    layer.on_press(run_h(cx, close))
+    layer.on_action("ui.close", run_h(cx, close))
+    layer.child(card)
+    cx.overlay(layer)
 }
 
 // ---- keys ----

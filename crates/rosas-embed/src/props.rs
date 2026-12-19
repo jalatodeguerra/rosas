@@ -164,6 +164,8 @@ pub struct NodeProps {
     pub on_drag: bool,
     /// ROSAS: report this scroll container's offset as [`crate::EmbedEvent::Scroll`].
     pub on_scroll: bool,
+    /// ROSAS: report secondary (right-click) presses as [`crate::EmbedEvent::ContextMenu`].
+    pub on_context_menu: bool,
     /// ROSAS: keymap action ids this node handles (see [`crate::EmbedEvent::Action`]). Set with
     /// `Create`/`SetProps`/`ReplaceTree`; a `PatchProps` cannot change it.
     pub actions: Vec<String>,
@@ -344,6 +346,8 @@ pub struct PropsPatch {
     pub on_drag: Option<bool>,
     #[cfg_attr(feature = "json", serde(skip_serializing_if = "Option::is_none"))]
     pub on_scroll: Option<bool>,
+    #[cfg_attr(feature = "json", serde(skip_serializing_if = "Option::is_none"))]
+    pub on_context_menu: Option<bool>,
     #[cfg_attr(feature = "json", serde(skip_serializing_if = "PropChange::is_keep"))]
     pub focusable: PropChange<bool>,
     #[cfg_attr(feature = "json", serde(skip_serializing_if = "Option::is_none"))]
@@ -539,7 +543,7 @@ pub(crate) fn apply_props_patch(dst: &mut NodeProps, p: &PropsPatch, apply_value
         mt mr mb ml gap radius border_width font_size font_weight line_height tracking);
     apply!(bool: w_full h_full w_fit h_fit flex_wrap mono italic wrap_text truncate selectable
         single_line secure read_only on_press on_double_press on_input on_submit on_focus on_hover
-        want_rect on_drag on_scroll disabled);
+        want_rect on_drag on_scroll on_context_menu disabled);
     apply!(copy: align_items justify cursor scroll text_align max_lines max_len input_mode focusable
         role);
     apply!(clone: fill border_color text color placeholder placeholder_color caret_color

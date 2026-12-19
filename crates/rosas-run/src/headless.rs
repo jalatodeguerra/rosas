@@ -401,6 +401,17 @@ impl Headless {
         self.settle()
     }
 
+    /// Right-clicks (secondary button) the middle of the node with this key and settles.
+    pub fn right_click_at(&mut self, key: &str) -> Result<(), String> {
+        let [x, y, w, h] = self
+            .rect(key)
+            .ok_or_else(|| format!("no laid-out node `{key}`"))?;
+        self.embed
+            .borrow_mut()
+            .secondary_click(x + w / 2.0, y + h / 2.0);
+        self.settle()
+    }
+
     /// Presses the pointer at window point `(x, y)`.
     pub fn pointer_down(&mut self, x: f32, y: f32) -> Result<(), String> {
         self.embed.borrow_mut().pointer_move(x, y);
