@@ -2,17 +2,94 @@
 //! multi-canvas web islands ([`mount_canvas`]), and synchronous headless stepping
 //! ([`HeadlessEmbed`]).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use rune::{App, AppHandle, AppSpec, Keymap, TextEdit, Tx, WindowOptions};
+use rune::{
+    App, AppHandle, AppSpec, Cx, El, Keymap, SharedWindowSpec, TextEdit, Tx, WindowOptions,
+};
 
 use crate::events::EventQueue;
 use crate::store::{TreeStore, TxCmd};
 use crate::types::{
     EmbedEvent, HostCommand, KeyBindingSpec, Limits, NodeId, Patch, PatchError, TreeOp, TreeSpec,
 };
-use crate::view::{embed_view, flush_tx_cmds};
+use crate::view::{embed_view, flush_tx_cmds, secondary_view};
+
+/// ROSAS: maximum number of simultaneous secondary native windows.
+const MAX_SECONDARY: usize = 16;
+
+/// ROSAS: selects whether a view node targets the primary window or a secondary slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotTarget {
+    Primary,
+    Secondary(usize),
+}
+
+struct SecondaryState {
+    id: String,
+    store: TreeStore,
+    events: Arc<EventQueue>,
+}
+
+fn secondary_embed_view<const SLOT: usize>(state: &EmbedState, _cx: &mut Cx<EmbedState>) -> El {
+    secondary_view(state, SLOT)
+}
+
+fn secondary_on_close<const SLOT: usize>(state: &mut EmbedState, _tx: &mut Tx) {
+    if let Some(sec) = state.secondary[SLOT].take() {
+        sec.events.push(EmbedEvent::Unmounted);
+        sec.events.clear_callback();
+    }
+    if let Ok(mut ids) = state.secondary_ids.lock()
+        && let Some(slot) = ids.get_mut(SLOT)
+    {
+        *slot = None;
+    }
+    if let Ok(mut handles) = state.secondary_handles.lock()
+        && let Some(slot) = handles.get_mut(SLOT)
+    {
+        *slot = None;
+    }
+}
+
+const SECONDARY_VIEWS: [fn(&EmbedState, &mut Cx<EmbedState>) -> El; MAX_SECONDARY] = [
+    secondary_embed_view::<0>,
+    secondary_embed_view::<1>,
+    secondary_embed_view::<2>,
+    secondary_embed_view::<3>,
+    secondary_embed_view::<4>,
+    secondary_embed_view::<5>,
+    secondary_embed_view::<6>,
+    secondary_embed_view::<7>,
+    secondary_embed_view::<8>,
+    secondary_embed_view::<9>,
+    secondary_embed_view::<10>,
+    secondary_embed_view::<11>,
+    secondary_embed_view::<12>,
+    secondary_embed_view::<13>,
+    secondary_embed_view::<14>,
+    secondary_embed_view::<15>,
+];
+
+const SECONDARY_CLOSES: [fn(&mut EmbedState, &mut Tx); MAX_SECONDARY] = [
+    secondary_on_close::<0>,
+    secondary_on_close::<1>,
+    secondary_on_close::<2>,
+    secondary_on_close::<3>,
+    secondary_on_close::<4>,
+    secondary_on_close::<5>,
+    secondary_on_close::<6>,
+    secondary_on_close::<7>,
+    secondary_on_close::<8>,
+    secondary_on_close::<9>,
+    secondary_on_close::<10>,
+    secondary_on_close::<11>,
+    secondary_on_close::<12>,
+    secondary_on_close::<13>,
+    secondary_on_close::<14>,
+    secondary_on_close::<15>,
+];
 
 const DEFAULT_SIZE: (f32, f32) = (640.0, 480.0);
 
@@ -97,6 +174,10 @@ pub struct EmbedState {
     store: TreeStore,
     events: Arc<EventQueue>,
     mounted: Arc<AtomicBool>,
+    // ROSAS: per-slot retained trees & event queues for secondary native windows.
+    secondary: Vec<Option<SecondaryState>>,
+    secondary_ids: Arc<Mutex<Vec<Option<String>>>>,
+    secondary_handles: Arc<Mutex<Vec<Option<rune::WindowHandle>>>>,
 }
 
 impl Default for EmbedState {
@@ -112,6 +193,9 @@ impl EmbedState {
             store: TreeStore::new(limits),
             events: Arc::new(EventQueue::new(limits.max_events_queued)),
             mounted: Arc::new(AtomicBool::new(true)),
+            secondary: (0..MAX_SECONDARY).map(|_| None).collect(),
+            secondary_ids: Arc::new(Mutex::new(vec![None; MAX_SECONDARY])),
+            secondary_handles: Arc::new(Mutex::new(vec![None; MAX_SECONDARY])),
         }
     }
 
@@ -119,11 +203,16 @@ impl EmbedState {
         limits: Limits,
         events: Arc<EventQueue>,
         mounted: Arc<AtomicBool>,
+        secondary_ids: Arc<Mutex<Vec<Option<String>>>>,
+        secondary_handles: Arc<Mutex<Vec<Option<rune::WindowHandle>>>>,
     ) -> Self {
         Self {
             store: TreeStore::new(limits),
             events,
             mounted,
+            secondary: (0..MAX_SECONDARY).map(|_| None).collect(),
+            secondary_ids,
+            secondary_handles,
         }
     }
 
@@ -225,49 +314,8 @@ impl EmbedState {
     }
 
     #[inline]
-    pub(crate) fn event_queue(&self) -> &Arc<EventQueue> {
-        &self.events
-    }
-
-    #[inline]
-    pub(crate) fn node_key_owned(&self, id: NodeId) -> Option<String> {
-        self.store.node_key(id).map(str::to_owned)
-    }
-
-    #[inline]
     pub(crate) fn emit(&self, event: EmbedEvent) {
         self.events.push(event);
-    }
-
-    #[inline]
-    pub(crate) fn input_edit_mut(&mut self, id: NodeId) -> Option<&mut TextEdit> {
-        self.store.input_edit_mut(id)
-    }
-
-    pub(crate) fn on_runtime_input_change(&mut self, id: NodeId) {
-        if let Some((key, value, seq, anchor, focus, emit)) = self.store.record_input_change(id)
-            && emit
-        {
-            self.events.push(EmbedEvent::Input {
-                id,
-                key,
-                value,
-                seq,
-                anchor,
-                focus,
-            });
-        }
-    }
-
-    pub(crate) fn on_runtime_input_submit(&self, id: NodeId) {
-        if let Some((key, value, seq)) = self.store.input_submit_snapshot(id) {
-            self.events.push(EmbedEvent::Submit {
-                id,
-                key,
-                value,
-                seq,
-            });
-        }
     }
 
     pub(crate) fn mark_unmounted(&self) {
@@ -275,6 +323,91 @@ impl EmbedState {
             self.events.push(EmbedEvent::Unmounted);
             self.events.clear_callback();
         }
+    }
+
+    // ROSAS: slot-addressed helpers shared by primary and secondary windows.
+    pub(crate) fn slot_store(&self, slot: SlotTarget) -> Option<&TreeStore> {
+        match slot {
+            SlotTarget::Primary => Some(&self.store),
+            SlotTarget::Secondary(i) => self.secondary.get(i)?.as_ref().map(|s| &s.store),
+        }
+    }
+
+    pub(crate) fn slot_events(&self, slot: SlotTarget) -> Option<&Arc<EventQueue>> {
+        match slot {
+            SlotTarget::Primary => Some(&self.events),
+            SlotTarget::Secondary(i) => self.secondary.get(i)?.as_ref().map(|s| &s.events),
+        }
+    }
+
+    pub(crate) fn slot_emit(&self, slot: SlotTarget, event: EmbedEvent) {
+        if let Some(q) = self.slot_events(slot) {
+            q.push(event);
+        }
+    }
+
+    pub(crate) fn slot_node_key_owned(&self, slot: SlotTarget, id: NodeId) -> Option<String> {
+        self.slot_store(slot)?.node_key(id).map(str::to_owned)
+    }
+
+    pub(crate) fn slot_input_edit_mut(
+        &mut self,
+        slot: SlotTarget,
+        id: NodeId,
+    ) -> Option<&mut TextEdit> {
+        match slot {
+            SlotTarget::Primary => self.store.input_edit_mut(id),
+            SlotTarget::Secondary(i) => self
+                .secondary
+                .get_mut(i)?
+                .as_mut()?
+                .store
+                .input_edit_mut(id),
+        }
+    }
+
+    pub(crate) fn slot_input_change(&mut self, slot: SlotTarget, id: NodeId) {
+        let Some((key, value, seq, anchor, focus, emit)) = (match slot {
+            SlotTarget::Primary => self.store.record_input_change(id),
+            SlotTarget::Secondary(i) => self
+                .secondary
+                .get_mut(i)
+                .and_then(Option::as_mut)
+                .and_then(|s| s.store.record_input_change(id)),
+        }) else {
+            return;
+        };
+        if emit {
+            self.slot_emit(
+                slot,
+                EmbedEvent::Input {
+                    id,
+                    key,
+                    value,
+                    seq,
+                    anchor,
+                    focus,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn slot_input_submit(&self, slot: SlotTarget, id: NodeId) {
+        let Some((key, value, seq)) = self
+            .slot_store(slot)
+            .and_then(|s| s.input_submit_snapshot(id))
+        else {
+            return;
+        };
+        self.slot_emit(
+            slot,
+            EmbedEvent::Submit {
+                id,
+                key,
+                value,
+                seq,
+            },
+        );
     }
 }
 
@@ -351,12 +484,24 @@ pub fn build_app(options: EmbedOptions) -> (App<EmbedState>, EmbedHandle) {
     let events = Arc::new(EventQueue::new(options.limits.max_events_queued));
     let mounted = Arc::new(AtomicBool::new(true));
     let limits = options.limits;
+    let secondary_ids = Arc::new(Mutex::new(vec![None; MAX_SECONDARY]));
+    let secondary_handles = Arc::new(Mutex::new(vec![None; MAX_SECONDARY]));
     let init_events = Arc::clone(&events);
     let init_mounted = Arc::clone(&mounted);
+    let init_sec_ids = Arc::clone(&secondary_ids);
+    let init_sec_handles = Arc::clone(&secondary_handles);
 
     let win_opts = WindowOptions::default().transparent(options.transparent);
     let mut app = App::new(spec)
-        .init(move || EmbedState::with_shared(limits, init_events, init_mounted))
+        .init(move || {
+            EmbedState::with_shared(
+                limits,
+                init_events,
+                init_mounted,
+                init_sec_ids,
+                init_sec_handles,
+            )
+        })
         .window_options(win_opts)
         .on_quit(on_app_quit);
     if options.fit_content_height {
@@ -367,6 +512,9 @@ pub fn build_app(options: EmbedOptions) -> (App<EmbedState>, EmbedHandle) {
         app: app_handle,
         events,
         mounted,
+        limits,
+        secondary_ids,
+        secondary_handles,
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         island: None,
     };
@@ -395,6 +543,9 @@ pub struct EmbedHandle {
     app: AppHandle<EmbedState>,
     events: Arc<EventQueue>,
     mounted: Arc<AtomicBool>,
+    limits: Limits,
+    secondary_ids: Arc<Mutex<Vec<Option<String>>>>,
+    secondary_handles: Arc<Mutex<Vec<Option<rune::WindowHandle>>>>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     island: Option<rune::IslandHandle>,
 }
@@ -588,6 +739,176 @@ impl EmbedHandle {
     #[inline]
     pub fn app_handle(&self) -> &AppHandle<EmbedState> {
         &self.app
+    }
+
+    /// ROSAS: opens a secondary native window backed by its own retained tree & event queue.
+    pub fn open_secondary(
+        &self,
+        id: String,
+        title: String,
+        size: (f32, f32),
+        on_event: impl FnMut(EmbedEvent) + Send + 'static,
+    ) -> Result<(), String> {
+        if !self.is_mounted() {
+            return Err("primary window is closed".into());
+        }
+        let slot = {
+            let mut ids = self.secondary_ids.lock().unwrap_or_else(|p| p.into_inner());
+            if ids.iter().any(|x| x.as_deref() == Some(id.as_str())) {
+                return Err(format!("window `{id}` is already open"));
+            }
+            let free = ids
+                .iter()
+                .position(Option::is_none)
+                .ok_or_else(|| format!("maximum of {MAX_SECONDARY} secondary windows reached"))?;
+            ids[free] = Some(id.clone());
+            free
+        };
+        let sec_events = Arc::new(EventQueue::new(self.limits.max_events_queued));
+        sec_events.set_callback(on_event);
+        let spec = SharedWindowSpec::new(
+            id.clone(),
+            title,
+            sanitize_size(size),
+            SECONDARY_VIEWS[slot],
+        )
+        .on_close(SECONDARY_CLOSES[slot]);
+        let win_id = id.clone();
+        let limits = self.limits;
+        self.app.update_if(move |state, _tx| {
+            state.secondary[slot] = Some(SecondaryState {
+                id: win_id,
+                store: TreeStore::new(limits),
+                events: sec_events,
+            });
+            false
+        });
+        let win_handle = self.app.open_shared_window(spec);
+        if let Ok(mut handles) = self.secondary_handles.lock() {
+            handles[slot] = Some(win_handle);
+        }
+        Ok(())
+    }
+
+    /// ROSAS: closes the secondary native window with `id`.
+    pub fn close_secondary(&self, id: &str) -> Result<(), String> {
+        let handle = {
+            let ids = self.secondary_ids.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(slot) = ids.iter().position(|x| x.as_deref() == Some(id)) else {
+                return Err(format!("unknown window `{id}`"));
+            };
+            self.secondary_handles
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())[slot]
+                .clone()
+        };
+        if let Some(h) = handle {
+            h.close();
+        }
+        Ok(())
+    }
+
+    /// ROSAS: dispatches one NDJSON `HostCommand` to secondary window `id`.
+    #[cfg(feature = "json")]
+    pub fn dispatch_secondary_ndjson(&self, id: &str, line: &str) -> Result<bool, PatchError> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(true);
+        }
+        let cmd = crate::json::parse_command_json(trimmed)?;
+        let slot = {
+            let ids = self.secondary_ids.lock().unwrap_or_else(|p| p.into_inner());
+            ids.iter().position(|x| x.as_deref() == Some(id))
+        };
+        let Some(slot) = slot else {
+            return Ok(false);
+        };
+        if matches!(cmd, HostCommand::Unmount) {
+            let _ = self.close_secondary(id);
+            return Ok(false);
+        }
+        let expected_id = id.to_owned();
+        self.app.update_if(move |state, tx| {
+            let Some(sec) = state.secondary[slot].as_mut() else {
+                return false;
+            };
+            if sec.id != expected_id {
+                return false;
+            }
+            let res: Result<bool, PatchError> = match cmd {
+                HostCommand::ReplaceTree { tree } => sec.store.replace_tree(tree).map(|()| true),
+                HostCommand::Patch { ops } => {
+                    let r = sec.store.apply_ops(&ops);
+                    let cmds = sec.store.drain_tx_cmds();
+                    if !cmds.is_empty() {
+                        flush_tx_cmds(cmds, tx);
+                    }
+                    r
+                }
+                HostCommand::PatchAnimated { ops } => {
+                    tx.animated();
+                    let r = sec.store.apply_ops(&ops);
+                    let cmds = sec.store.drain_tx_cmds();
+                    if !cmds.is_empty() {
+                        flush_tx_cmds(cmds, tx);
+                    }
+                    r
+                }
+                HostCommand::WantRects { ids } => sec.store.set_want_rects(ids),
+                HostCommand::Focus { id, ring } => {
+                    if sec.store.contains(id) {
+                        flush_tx_cmds([TxCmd::Focus { id, ring }], tx);
+                        Ok(false)
+                    } else {
+                        Err(PatchError::UnknownNode(id))
+                    }
+                }
+                HostCommand::Blur => {
+                    tx.blur();
+                    Ok(false)
+                }
+                HostCommand::ScrollTo { id, x, y, instant } => {
+                    if sec.store.contains(id) {
+                        flush_tx_cmds([TxCmd::ScrollTo { id, x, y, instant }], tx);
+                        Ok(false)
+                    } else {
+                        Err(PatchError::UnknownNode(id))
+                    }
+                }
+                HostCommand::ScrollIntoView { id } => {
+                    if sec.store.contains(id) {
+                        flush_tx_cmds([TxCmd::ScrollIntoView { id }], tx);
+                        Ok(false)
+                    } else {
+                        Err(PatchError::UnknownNode(id))
+                    }
+                }
+                HostCommand::SetKeymap { bindings } => build_keymap(&bindings).map(|km| {
+                    tx.set_keymap(km);
+                    false
+                }),
+                HostCommand::SetClipboard { text } => {
+                    tx.copy(text);
+                    Ok(false)
+                }
+                HostCommand::GetClipboard => {
+                    let events = Arc::clone(&sec.events);
+                    tx.read_clipboard(move |_s: &mut EmbedState, content, _tx| {
+                        let text = content.has_plain().then(|| content.text().to_owned());
+                        events.push(EmbedEvent::Clipboard { text });
+                    });
+                    Ok(false)
+                }
+                HostCommand::Unmount => Ok(false),
+            };
+            res.unwrap_or_else(|err| {
+                sec.events.push(EmbedEvent::Error {
+                    message: err.to_string(),
+                });
+                false
+            })
+        });
+        Ok(true)
     }
 
     /// On `wasm32`, returns the underlying [`rune::IslandHandle`] when mounted via

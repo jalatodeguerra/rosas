@@ -804,6 +804,61 @@ pub class Cx {
     parent: Cx? = none
     surface: Surface? = none
     ui: UiState = UiState {}
+    wins: WinManager? = none
+}
+
+// Options for opening a secondary native window (`Cx.open_window_with`).
+pub struct WindowOpts {
+    pub title: str = ""
+    pub w: float = 480.0
+    pub h: float = 360.0
+    pub keymap: Keymap? = none
+    pub on_close: fn() = fn() {}
+}
+
+class PendingOpen {
+    id: str
+    opts: WindowOpts
+    view: View
+}
+
+class SecondaryWin {
+    id: str
+    view: View
+    surface: Surface
+    cx: Cx
+    on_close: fn()
+}
+
+class WinManager {
+    primary_cx: Cx? = none
+    windows: Map[str, SecondaryWin] = Map[str, SecondaryWin]()
+    pending_opens: List[PendingOpen] = []
+    pending_closes: List[str] = []
+    themed: bool = false
+}
+
+impl WinManager {
+    fn mark_all_dirty(self) {
+        let mut wake = false
+        if let some(p) = self.primary_cx {
+            if !p.dirty {
+                p.dirty = true
+                wake = true
+            }
+        }
+        for id in self.windows.keys() {
+            if let some(w) = self.windows.get(id) {
+                if !w.cx.dirty {
+                    w.cx.dirty = true
+                    wake = true
+                }
+            }
+        }
+        if wake {
+            rosas_native.wake()
+        }
+    }
 }
 
 // What every `Cx` of a window shares: the theme, the small bits of state kit components keep for
@@ -989,6 +1044,42 @@ impl Cx {
         self.command(PendingCmd { kind: "raw", line: wire.cmd_tray_remove() })
     }
 
+    // Opens a secondary native window with the given id, title, size, and root view.
+    pub fn open_window(self, id: str, title: str, w: float, h: float, v: View) {
+        self.open_window_with(id, WindowOpts { title: title, w: w, h: h }, v)
+    }
+
+    // Opens a secondary native window with full options (`keymap`, `on_close`).
+    pub fn open_window_with(self, id: str, opts: WindowOpts, v: View) {
+        if let some(wm) = self.wins {
+            wm.pending_opens.push(PendingOpen { id: id, opts: opts, view: v })
+            wm.mark_all_dirty()
+        }
+    }
+
+    // Closes a secondary native window by id.
+    pub fn close_window(self, id: str) {
+        if let some(wm) = self.wins {
+            wm.pending_closes.push(id)
+            wm.mark_all_dirty()
+        }
+    }
+
+    // Whether a secondary window with `id` is currently open (or queued to open).
+    pub fn has_window(self, id: str) -> bool {
+        if let some(wm) = self.wins {
+            if wm.windows.get(id) != none {
+                return true
+            }
+            for p in wm.pending_opens {
+                if p.id == id {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     fn command(self, c: PendingCmd) {
         if let some(s) = self.surface {
             let was_idle = s.pending.len() == 0
@@ -1137,6 +1228,10 @@ impl Cx {
         if let some(p) = self.parent {
             self.dirty = true
             p.notify()
+            return
+        }
+        if let some(wm) = self.wins {
+            wm.mark_all_dirty()
             return
         }
         if !self.dirty {
@@ -2077,6 +2172,150 @@ pub class App {
     initial_tray: Tray? = none
 }
 
+fn render_and_send(root: View, cx: Cx, surface: Surface, themed: bool, profile: bool, target_win: str) -> bool {
+    cx.dirty = false
+    cx.ui.layers = []
+    cx.ui.renders += 1
+    cx.ui.touched = 0
+    let t0 = if profile { time.monotonic() } else { 0 }
+    let built = root.render(cx)
+    let t1 = if profile { time.monotonic() } else { 0 }
+    let tree = resolve(built, cx)
+    // Popups, dialogs and toasts made while rendering go on top (resolving one may
+    // make more).
+    let mut li = 0
+    while li < cx.ui.layers.len() {
+        tree.child(resolve(cx.ui.layers[li], cx))
+        li += 1
+    }
+    sweep(cx.ui)
+    let t2 = if profile { time.monotonic() } else { 0 }
+    // The window size, for popups that must stay on screen (`cx.window_w()`).
+    if let none = tree.laid {
+        tree.on_layout(fn(r: Rect) {
+            cx.set_num("win.w", r.w)
+            cx.set_num("win.h", r.h)
+        })
+    }
+    if themed {
+        let st = tree.st
+        tree.st = [.Fill(cx.ui.theme.bg)]
+        for p in st {
+            tree.st.push(p)
+        }
+    }
+    surface.animate = cx.ui.animate
+    cx.ui.animate = false
+    let upd = surface.update(tree)
+    if profile {
+        let t3 = time.monotonic()
+        print("rosas: render build {ms_of(t1 - t0)} resolve {ms_of(t2 - t1)} diff {ms_of(t3 - t2)} (memos so far: {cx.ui.reused} reused, {cx.ui.builds} built)")
+    }
+    if let some(line) = upd {
+        if target_win == "" {
+            rosas_native.send(line) or |e| {
+                print("rosas: Rune refused an update: {e}")
+                if surface.was_full() {
+                    return false
+                }
+                // Out of step with Rune: start again from a full tree.
+                surface.reset()
+                cx.dirty = true
+            }
+        } else {
+            rosas_native.send_to(target_win, line) or |e| {
+                print("rosas: secondary window `{target_win}` refused an update: {e}")
+            }
+        }
+    }
+    if surface.pending.len() > 0 {
+        for line in surface.flush() {
+            if target_win == "" {
+                send_line(line)
+            } else {
+                send_line_to(target_win, line)
+            }
+        }
+    }
+    return true
+}
+
+fn dispatch_event(ev: wire.Event, surface: Surface, cx: Cx, wm: WinManager) {
+    if let some(wid) = ev.window {
+        if ev.kind == "window_closed" {
+            if let some(w) = wm.windows.get(wid) {
+                wm.windows.remove(wid)
+                w.on_close()
+                wm.mark_all_dirty()
+            }
+            return
+        }
+        if let some(w) = wm.windows.get(wid) {
+            w.surface.handle(ev)
+            if moves_things(ev.kind) {
+                w.cx.ui.animate = true
+            }
+        }
+        return
+    }
+    surface.handle(ev)
+    if moves_things(ev.kind) {
+        cx.ui.animate = true
+    }
+}
+
+fn process_windows(wm: WinManager, profile: bool) {
+    if wm.pending_closes.len() > 0 {
+        let closes = wm.pending_closes
+        wm.pending_closes = []
+        for id in closes {
+            if wm.windows.get(id) != none {
+                rosas_native.close_window(id) or |e| {
+                    print("rosas: close_window `{id}` failed: {e}")
+                }
+            }
+        }
+    }
+    if wm.pending_opens.len() > 0 {
+        let opens = wm.pending_opens
+        wm.pending_opens = []
+        for req in opens {
+            if wm.windows.get(req.id) != none {
+                continue
+            }
+            rosas_native.open_window(req.id, req.opts.title, req.opts.w, req.opts.h) or |e| {
+                print("rosas: open_window `{req.id}` failed: {e}")
+                continue
+            }
+            let s = Surface.new()
+            let wui = UiState {}
+            if let some(pcx) = wm.primary_cx {
+                wui.theme = pcx.ui.theme
+            }
+            let wcx = Cx { surface: some(s), ui: wui, wins: some(wm) }
+            if let some(km) = req.opts.keymap {
+                send_line_to(req.id, km.line())
+            }
+            let win = SecondaryWin {
+                id: req.id,
+                view: req.view,
+                surface: s,
+                cx: wcx,
+                on_close: req.opts.on_close,
+            }
+            wm.windows[req.id] = win
+            render_and_send(win.view, win.cx, win.surface, wm.themed, profile, win.id)
+        }
+    }
+    for id in wm.windows.keys() {
+        if let some(w) = wm.windows.get(id) {
+            if w.cx.dirty {
+                render_and_send(w.view, w.cx, w.surface, wm.themed, profile, w.id)
+            }
+        }
+    }
+}
+
 impl App {
     pub fn new() -> App => App {}
 
@@ -2111,7 +2350,9 @@ impl App {
     pub fn run(self) {
         let root = self.root.expect("App.window was not called")
         let surface = Surface.new()
-        let cx = Cx { surface: some(surface) }
+        let wm = WinManager {}
+        let cx = Cx { surface: some(surface), wins: some(wm) }
+        wm.primary_cx = some(cx)
         // `ROSAS_PROFILE=1`: print where each render's time went (Colibri's side only).
         let profile = os.env("ROSAS_PROFILE") != none
         let mut themed = false
@@ -2119,6 +2360,7 @@ impl App {
             themed = true
             cx.ui.theme = t
         }
+        wm.themed = themed
         if let some(km) = self.km {
             if !send_line(km.line()) {
                 return
@@ -2131,61 +2373,11 @@ impl App {
         }
         while true {
             if cx.dirty {
-                cx.dirty = false
-                cx.ui.layers = []
-                cx.ui.renders += 1
-                cx.ui.touched = 0
-                let t0 = if profile { time.monotonic() } else { 0 }
-                let built = root.render(cx)
-                let t1 = if profile { time.monotonic() } else { 0 }
-                let tree = resolve(built, cx)
-                // Popups, dialogs and toasts made while rendering go on top (resolving one may
-                // make more).
-                let mut li = 0
-                while li < cx.ui.layers.len() {
-                    tree.child(resolve(cx.ui.layers[li], cx))
-                    li += 1
-                }
-                sweep(cx.ui)
-                let t2 = if profile { time.monotonic() } else { 0 }
-                // The window size, for popups that must stay on screen (`cx.window_w()`).
-                if let none = tree.laid {
-                    tree.on_layout(fn(r: Rect) {
-                        cx.set_num("win.w", r.w)
-                        cx.set_num("win.h", r.h)
-                    })
-                }
-                if themed {
-                    let st = tree.st
-                    tree.st = [.Fill(cx.ui.theme.bg)]
-                    for p in st {
-                        tree.st.push(p)
-                    }
-                }
-                surface.animate = cx.ui.animate
-                cx.ui.animate = false
-                let upd = surface.update(tree)
-                if profile {
-                    let t3 = time.monotonic()
-                    print("rosas: render build {ms_of(t1 - t0)} resolve {ms_of(t2 - t1)} diff {ms_of(t3 - t2)} (memos so far: {cx.ui.reused} reused, {cx.ui.builds} built)")
-                }
-                if let some(line) = upd {
-                    rosas_native.send(line) or |e| {
-                        print("rosas: Rune refused an update: {e}")
-                        if surface.was_full() {
-                            return
-                        }
-                        // Out of step with Rune: start again from a full tree.
-                        surface.reset()
-                        cx.dirty = true
-                    }
+                if !render_and_send(root, cx, surface, themed, profile, "") {
+                    return
                 }
             }
-            if surface.pending.len() > 0 {
-                for line in surface.flush() {
-                    send_line(line)
-                }
-            }
+            process_windows(wm, profile)
             let line = rosas_native.next_event()
             let ev = wire.parse_event(line) or {
                 continue
@@ -2193,10 +2385,7 @@ impl App {
             if ev.kind == "unmounted" {
                 break
             }
-            surface.handle(ev)
-            if moves_things(ev.kind) {
-                cx.ui.animate = true
-            }
+            dispatch_event(ev, surface, cx, wm)
             // Whatever else is already queued (a burst of pointer moves while the last render
             // was running) is handled before the next render: one render per burst, not per event.
             let mut more = 0
@@ -2214,10 +2403,7 @@ impl App {
                     closed = true
                     break
                 }
-                surface.handle(ev2)
-                if moves_things(ev2.kind) {
-                    cx.ui.animate = true
-                }
+                dispatch_event(ev2, surface, cx, wm)
             }
             if closed {
                 break
@@ -2243,6 +2429,14 @@ fn ms_of(ns: int) -> str => "{float(ns) / 1000000.0:.2} ms"
 fn send_line(line: str) -> bool {
     rosas_native.send(line) or |e| {
         print("rosas: Rune refused a command: {e}")
+        return false
+    }
+    return true
+}
+
+fn send_line_to(id: str, line: str) -> bool {
+    rosas_native.send_to(id, line) or |e| {
+        print("rosas: window `{id}` refused a command: {e}")
         return false
     }
     return true

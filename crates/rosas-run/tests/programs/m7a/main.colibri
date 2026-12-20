@@ -1,0 +1,65 @@
+// M7a test harness: multiple windows sharing live state.
+import rosas as gui
+
+class Model {
+    count: int = 0
+    closed: int = 0
+}
+
+class SubView {
+    state: Model
+    tag: str
+}
+
+impl gui.View for SubView {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        return gui.col().key("sub-root").gap(8).pad(12).children([
+            gui.text("{self.tag}:{self.state.count}").key("sub-label"),
+            gui.button("+1").key("sub-inc").on_press(cx.handler(self, fn(v: SubView) {
+                v.state.count += 1
+            })),
+            gui.button("Close").key("sub-close").on_press(cx.handler(self, fn(v: SubView) {
+                cx.close_window(v.tag)
+            })),
+        ])
+    }
+}
+
+class Main {
+    state: Model = Model {}
+}
+
+impl gui.View for Main {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let has_sub = cx.has_window("sub")
+        let status = "count={self.state.count} closed={self.state.closed} sub={has_sub}"
+        return gui.col().key("root").gap(8).pad(12).children([
+            gui.text(status).key("status"),
+            gui.button("Inc").key("inc").on_press(cx.handler(self, fn(m: Main) {
+                m.state.count += 1
+            })),
+            gui.button("OpenSub").key("open-sub").on_press(cx.handler(self, fn(m: Main) {
+                let s = m.state
+                cx.open_window_with("sub", gui.WindowOpts {
+                    title: "Sub",
+                    w: 320.0,
+                    h: 200.0,
+                    on_close: fn() {
+                        s.closed += 1
+                    }
+                }, SubView { state: s, tag: "sub" })
+            })),
+            gui.button("OpenTwo").key("open-two").on_press(cx.handler(self, fn(m: Main) {
+                cx.open_window("w1", "W1", 280.0, 180.0, SubView { state: m.state, tag: "w1" })
+                cx.open_window("w2", "W2", 280.0, 180.0, SubView { state: m.state, tag: "w2" })
+            })),
+            gui.button("CloseSub").key("close-sub").on_press(cx.handler(self, fn(m: Main) {
+                cx.close_window("sub")
+            })),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("M7a", Main {}).theme(gui.Theme.light()).run()
+}

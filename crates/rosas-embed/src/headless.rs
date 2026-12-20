@@ -34,7 +34,13 @@ impl HeadlessEmbed {
     pub fn with_limits(viewport: (f32, f32), env: Env, limits: Limits) -> Self {
         let events = Arc::new(EventQueue::new(limits.max_events_queued));
         let mounted = Arc::new(AtomicBool::new(true));
-        let state = EmbedState::with_shared(limits, Arc::clone(&events), mounted);
+        let state = EmbedState::with_shared(
+            limits,
+            Arc::clone(&events),
+            mounted,
+            Default::default(),
+            Default::default(),
+        );
         let mut rt = Runtime::new(state, embed_view, sanitize_size(viewport), env);
         // ROSAS: an in-memory clipboard, so tests never touch the OS one.
         let clipboard = rune::clipboard::memory();
