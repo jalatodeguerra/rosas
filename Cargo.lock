@@ -578,7 +578,7 @@ dependencies = [
 [[package]]
 name = "colibri-bind"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -588,7 +588,7 @@ dependencies = [
 [[package]]
 name = "colibri-check"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "colibri-syntax",
 ]
@@ -596,10 +596,11 @@ dependencies = [
 [[package]]
 name = "colibri-core"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "colibri-check",
  "colibri-syntax",
+ "libm",
  "memchr",
  "smallvec",
  "unicode-segmentation",
@@ -609,15 +610,16 @@ dependencies = [
 [[package]]
 name = "colibri-pack"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "colibri-runtime",
+ "libc",
 ]
 
 [[package]]
 name = "colibri-runtime"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "ariadne",
  "colibri-bind",
@@ -630,7 +632,7 @@ dependencies = [
 [[package]]
 name = "colibri-std"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "colibri-pack",
  "colibri-runtime",
@@ -648,12 +650,12 @@ dependencies = [
 [[package]]
 name = "colibri-syntax"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 
 [[package]]
 name = "colibri-vm"
 version = "0.1.0"
-source = "git+https://github.com/jalatodeguerra/Colibri?rev=978323f0ea1a0b51b72f87787020a5b0ff83b003#978323f0ea1a0b51b72f87787020a5b0ff83b003"
+source = "git+https://github.com/jalatodeguerra/Colibri?rev=02767a14f3dfa3f8120abd640afa77730d2428de#02767a14f3dfa3f8120abd640afa77730d2428de"
 dependencies = [
  "colibri-check",
  "colibri-core",

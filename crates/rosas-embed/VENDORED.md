@@ -47,6 +47,10 @@ Search for `ROSAS` in the sources for each spot.
    `MotionSpec`, `TransitionSpec`, `TransitionKind`, `EdgeKind`; values are clamped in `sanitize_props`.
 8. **Build.** The `wasm` module and the wasm-only dependencies are dropped (the `wasm` feature
    stays declared and empty so the `cfg`s still compile); workspace lints are inlined.
+9. **Context menus (secondary press).** `NodeProps::on_context_menu` (and
+   `PropsPatch::on_context_menu`) installs `El::on_secondary_press`;
+   `EmbedEvent::ContextMenu { id, key, x, y }` reports the press position in logical window
+   points. `HeadlessEmbed::secondary_click` / `right_click_node` drive it in headless tests.
 
 ## Updating
 

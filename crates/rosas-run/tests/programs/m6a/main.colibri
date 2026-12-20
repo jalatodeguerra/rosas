@@ -1,0 +1,140 @@
+// M6a test harness: exercises menus (menubar, context menu, submenu, check, shortcut) and all 11 new components.
+import rosas as gui
+import rosas_kit as ui
+
+class T {
+    log: str = "-"
+    dark: bool = false
+    radio: int = 0
+    slider: float = 0.5
+    num: float = 2.0
+    combo: int = 0
+    tree_sel: str = "a"
+    sort_col: int = 0
+    sort_asc: bool = true
+    row_sel: int = 0
+    crumb: int = -1
+    acc: bool = false
+    pop: bool = false
+    pal: bool = false
+}
+
+impl gui.View for T {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let status = "radio={self.radio} slider={int(self.slider * 100.0)} num={int(self.num)} combo={self.combo} tree={self.tree_sel} sort={self.sort_col}:{self.sort_asc} row={self.row_sel} crumb={self.crumb} acc={self.acc} pop={self.pop} pal={self.pal} dark={self.dark} log={self.log}"
+
+        let bar = ui.menubar(cx, [
+            ui.menu_section("File", [
+                ui.menu_item_key("New", "Ctrl+N", fn() {
+                    self.log = "new"
+                    cx.notify()
+                }),
+                ui.menu_submenu("More", [
+                    ui.menu_item("SubItem", fn() {
+                        self.log = "sub"
+                        cx.notify()
+                    }),
+                ]),
+            ]),
+            ui.menu_section("View", [
+                ui.menu_check("Dark", self.dark, fn() {
+                    self.dark = !self.dark
+                    cx.notify()
+                }),
+            ]),
+        ]).key("mb")
+
+        ui.command_palette(cx, "pal", self.pal, [
+            ui.CommandItem { label: "Open Settings", group: "App", shortcut: "Ctrl+,", run: fn() {
+                self.log = "settings"
+                cx.notify()
+            } },
+            ui.CommandItem { label: "Run Build", group: "Tasks", shortcut: "Ctrl+B", run: fn() {
+                self.log = "build"
+                cx.notify()
+            } },
+        ], cx.handler(self, fn(t: T) {
+            t.pal = false
+        }).run)
+
+        let ctx_box = ui.context_menu(cx,
+            gui.row().key("ctx-target").w(180.0).h(32.0).fill("#dddddd").child(gui.text("Right click")),
+            [
+                ui.menu_item("Inspect", fn() {
+                    self.log = "inspect"
+                    cx.notify()
+                }),
+                ui.menu_danger("Delete", fn() {
+                    self.log = "delete"
+                    cx.notify()
+                }),
+            ],
+        )
+
+        let root = gui.col().key("root").gap(6).pad(8).children([
+            bar,
+            gui.text(status).key("status"),
+            ctx_box,
+            ui.radio_group(cx, ["One", "Two", "Three"], self.radio, cx.int_handler(self, fn(t: T, i: int) {
+                t.radio = i
+            })).key("rg"),
+            ui.slider(cx, self.slider, 0.0, 1.0, cx.float_handler(self, fn(t: T, v: float) {
+                t.slider = v
+            })).key("sl").w(200.0).step(0.1),
+            ui.number_input(cx, self.num, 0.0, 5.0, 1.0, cx.float_handler(self, fn(t: T, v: float) {
+                t.num = v
+            })).key("ni").w(140.0),
+            ui.combobox(cx, ["Apple", "Banana", "Cherry"], self.combo, cx.int_handler(self, fn(t: T, i: int) {
+                t.combo = i
+            })).key("cb").w(200.0),
+            ui.tree(cx, [
+                ui.tree_node("dir", "Folder", [
+                    ui.tree_leaf("child", "Child"),
+                ]),
+                ui.tree_leaf("a", "Leaf A"),
+            ], self.tree_sel, cx.input_handler(self, fn(t: T, id: str) {
+                t.tree_sel = id
+            })).key("tr").w(220.0).h(90.0),
+            ui.table(cx, [
+                ui.table_col("Name", 120.0),
+                ui.table_col("Role", 0.0),
+            ], [
+                ["Ada", "Math"],
+                ["Grace", "Compiler"],
+            ], self.sort_col, self.sort_asc, self.row_sel, fn(c: int, asc: bool) {
+                self.sort_col = c
+                self.sort_asc = asc
+                cx.notify()
+            }, cx.int_handler(self, fn(t: T, r: int) {
+                t.row_sel = r
+            })).key("tb").w(260.0).h(100.0),
+            ui.breadcrumbs(cx, ["Home", "Docs", "Guide"], cx.int_handler(self, fn(t: T, i: int) {
+                t.crumb = i
+            })).key("bc"),
+            ui.accordion(cx, "Section", self.acc, cx.bool_handler(self, fn(t: T, o: bool) {
+                t.acc = o
+            }), gui.text("Inside").key("acc-inside")).key("ac").w(220.0),
+            ui.progress(cx, 0.7).success().key("pr").w(200.0),
+            ui.popover(cx, "pv", self.pop,
+                ui.button(cx, "Pop").key("pop-btn").on_press(cx.handler(self, fn(t: T) {
+                    t.pop = !t.pop
+                })),
+                gui.text("Popover body").key("pv-body"),
+                cx.handler(self, fn(t: T) {
+                    t.pop = false
+                }).run,
+            ),
+            ui.button(cx, "Pal").key("pal-btn").on_press(cx.handler(self, fn(t: T) {
+                t.pal = true
+            })),
+        ])
+        root.on_action("palette.open", cx.handler(self, fn(t: T) {
+            t.pal = true
+        }))
+        return root
+    }
+}
+
+fn main() {
+    gui.App.new().window("M6a", T {}).theme(gui.Theme.light()).keymap(ui.keymap([gui.bind("ctrl-k", "palette.open")])).run()
+}

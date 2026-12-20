@@ -427,6 +427,20 @@ fn apply_rosas_props(
         });
     }
     out = apply_motion_props(out, props);
+    if props.on_context_menu {
+        out = out.on_secondary_press(
+            move |s: &mut EmbedState, p: rune::PointerPress, tx: &mut Tx| {
+                let key = s.node_key_owned(id);
+                s.emit(EmbedEvent::ContextMenu {
+                    id,
+                    key,
+                    x: p.x,
+                    y: p.y,
+                });
+                tx.live_only();
+            },
+        );
+    }
     if props.on_scroll {
         let events = Arc::clone(events);
         let key = key.map(str::to_owned);

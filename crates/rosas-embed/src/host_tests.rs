@@ -437,3 +437,40 @@ fn keymap_accepts_dash_joined_chords() {
     assert_eq!(normalize_keys("-"), "-");
     assert_eq!(normalize_keys("ctrl-k ctrl-c"), "ctrl+k ctrl+c");
 }
+
+#[test]
+fn secondary_press_emits_context_menu_event() {
+    let mut host = HeadlessEmbed::new((400.0, 300.0), Env::new(true, 1.0));
+    let tree = TreeSpec::new(n(1), NodeKind::Col)
+        .key("root")
+        .props(NodeProps {
+            w_full: true,
+            h_full: true,
+            pad: Some(20.0),
+            ..NodeProps::default()
+        })
+        .child(
+            TreeSpec::new(n(2), NodeKind::Box)
+                .key("target")
+                .props(NodeProps {
+                    w: Some(120.0),
+                    h: Some(40.0),
+                    on_context_menu: true,
+                    ..NodeProps::default()
+                }),
+        );
+    host.replace_tree(tree).unwrap();
+    host.frame(0.0);
+    host.right_click_node(n(2)).unwrap();
+    host.frame(1.0 / 60.0);
+    let events = host.drain_events();
+    assert_eq!(
+        events,
+        vec![EmbedEvent::ContextMenu {
+            id: n(2),
+            key: Some("target".into()),
+            x: 80.0,
+            y: 40.0,
+        }]
+    );
+}

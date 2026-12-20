@@ -96,6 +96,7 @@ pub struct Props {
     @skip_none focusable: bool? = none
     @skip_none on_drag: bool? = none
     @skip_none on_scroll: bool? = none
+    @skip_none on_context_menu: bool? = none
     @skip_none want_rect: bool? = none
     @skip_none actions: List[str]? = none
     @skip_none motion: MotionSpec? = none
@@ -174,6 +175,7 @@ pub enum Prop {
     Focusable(bool)
     OnDrag
     OnScroll
+    OnContextMenu
     WantRect
     Action(str)
     Motion(MotionSpec)
@@ -388,6 +390,9 @@ pub fn to_props(st: List[Prop]) -> Props {
             }
             OnScroll => {
                 p.on_scroll = some(true)
+            }
+            OnContextMenu => {
+                p.on_context_menu = some(true)
             }
             WantRect => {
                 p.want_rect = some(true)
