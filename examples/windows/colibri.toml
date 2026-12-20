@@ -1,0 +1,6 @@
+[package]
+name = "windows_demo"
+
+[dependencies]
+rosas = { path = "../../rosas" }
+rosas_kit = { path = "../../rosas-kit" }

@@ -11,7 +11,7 @@ use rune::{
 use crate::events::EventQueue;
 use crate::types::DragPhase;
 
-use crate::host::EmbedState;
+use crate::host::{EmbedState, SlotTarget};
 use crate::props::NodeProps;
 use crate::store::{RetainedNode, TreeStore, TxCmd};
 use crate::types::{
@@ -27,11 +27,25 @@ const DEFAULT_FONT_WEIGHT: f32 = 400.0;
 /// Pass directly to [`rune::AppSpec::new`], [`rune::Runtime::new`], or `rune::embed::LayerHost`
 /// when embedding manually.
 pub fn embed_view(state: &EmbedState, _cx: &mut Cx<EmbedState>) -> El {
-    let store = state.store();
+    build_slot_view(state, SlotTarget::Primary)
+}
+
+/// ROSAS: renders one secondary window's retained tree from `state.secondary[slot]`.
+pub(crate) fn secondary_view(state: &EmbedState, slot: usize) -> El {
+    build_slot_view(state, SlotTarget::Secondary(slot))
+}
+
+fn build_slot_view(state: &EmbedState, slot: SlotTarget) -> El {
+    let Some(store) = state.slot_store(slot) else {
+        return el().key("embed:empty");
+    };
+    let Some(events) = state.slot_events(slot) else {
+        return el().key("embed:empty");
+    };
     let Some(root_id) = store.root() else {
         return el().key("embed:empty");
     };
-    build_node(store, state.event_queue(), root_id, 0)
+    build_node(store, events, slot, root_id, 0)
 }
 
 /// Applies queued imperative commands (`Focus`, `Blur`, `ScrollTo`, `ScrollIntoView`) onto `tx`.
@@ -52,7 +66,13 @@ pub(crate) fn flush_tx_cmds(cmds: impl IntoIterator<Item = TxCmd>, tx: &mut Tx) 
     }
 }
 
-fn build_node(store: &TreeStore, events: &Arc<EventQueue>, id: NodeId, depth: usize) -> El {
+fn build_node(
+    store: &TreeStore,
+    events: &Arc<EventQueue>,
+    slot: SlotTarget,
+    id: NodeId,
+    depth: usize,
+) -> El {
     if depth > store.limits().max_depth {
         return el().key(id.element_key());
     }
@@ -63,16 +83,17 @@ fn build_node(store: &TreeStore, events: &Arc<EventQueue>, id: NodeId, depth: us
         // ROSAS: the memo key is the element key (upstream used `embed:m:<id>`, which made Rune
         // rename the element and left `Focus`/`ScrollTo`/click-by-node finding nothing).
         rune::memo::memo_with_hash(id.element_key(), node.subtree_version, || {
-            build_node_inner(store, events, id, node, depth)
+            build_node_inner(store, events, slot, id, node, depth)
         })
     } else {
-        build_node_inner(store, events, id, node, depth)
+        build_node_inner(store, events, slot, id, node, depth)
     }
 }
 
 fn build_node_inner(
     store: &TreeStore,
     events: &Arc<EventQueue>,
+    slot: SlotTarget,
     id: NodeId,
     node: &RetainedNode,
     depth: usize,
@@ -101,7 +122,7 @@ fn build_node_inner(
                 }
             };
             let mut field = text_input(edit, style);
-            field = apply_input_props(field, id, props);
+            field = apply_input_props(field, slot, id, props);
             field
         }
     };
@@ -109,15 +130,15 @@ fn build_node_inner(
     out = out.key(id.element_key());
     out = apply_layout_props(out, props);
     out = apply_visual_props(out, props);
-    out = apply_event_and_a11y_props(out, id, node.kind, props, store.wants_rect(id));
-    out = apply_rosas_props(out, id, node.key.as_deref(), props, events);
+    out = apply_event_and_a11y_props(out, slot, id, node.kind, props, store.wants_rect(id));
+    out = apply_rosas_props(out, slot, id, node.key.as_deref(), props, events);
 
     if node.kind.is_container() && !node.children.is_empty() {
         let next_depth = depth.saturating_add(1);
         out = out.children(
             node.children
                 .iter()
-                .map(|&cid| build_node(store, events, cid, next_depth)),
+                .map(|&cid| build_node(store, events, slot, cid, next_depth)),
         );
     }
 
@@ -178,7 +199,7 @@ fn apply_text_props(out: El, props: &NodeProps) -> El {
     out
 }
 
-fn apply_input_props(out: El, id: NodeId, props: &NodeProps) -> El {
+fn apply_input_props(out: El, slot: SlotTarget, id: NodeId, props: &NodeProps) -> El {
     let mut out = apply_text_color_and_align(out, props);
     if let Some(placeholder) = &props.placeholder {
         let fallback = || color(&props.color).unwrap_or(Color::WHITE).alpha(0.4);
@@ -204,15 +225,15 @@ fn apply_input_props(out: El, id: NodeId, props: &NodeProps) -> El {
     out = out.key_context("TextInput");
     out = out
         .on_edit_opt(edit_access_opt(move |s: &mut EmbedState| {
-            s.input_edit_mut(id)
+            s.slot_input_edit_mut(slot, id)
         }))
         .on_input_change(move |s: &mut EmbedState, _tx| {
-            s.on_runtime_input_change(id);
+            s.slot_input_change(slot, id);
         });
 
     if props.on_submit {
         out = out.on_submit(move |s: &mut EmbedState, tx| {
-            s.on_runtime_input_submit(id);
+            s.slot_input_submit(slot, id);
             tx.live_only();
         });
     }
@@ -313,6 +334,7 @@ fn apply_visual_props(mut out: El, props: &NodeProps) -> El {
 
 fn apply_event_and_a11y_props(
     mut out: El,
+    slot: SlotTarget,
     id: NodeId,
     kind: NodeKind,
     props: &NodeProps,
@@ -320,23 +342,23 @@ fn apply_event_and_a11y_props(
 ) -> El {
     if props.on_press {
         out = out.on_press(move |s: &mut EmbedState, tx: &mut rune::Tx| {
-            let key = s.node_key_owned(id);
-            s.emit(EmbedEvent::Press { id, key });
+            let key = s.slot_node_key_owned(slot, id);
+            s.slot_emit(slot, EmbedEvent::Press { id, key });
             tx.live_only();
         });
     }
     if props.on_double_press {
         out = out.on_double_press(TxHandler::new(move |s: &mut EmbedState, tx| {
-            let key = s.node_key_owned(id);
-            s.emit(EmbedEvent::DoublePress { id, key });
+            let key = s.slot_node_key_owned(slot, id);
+            s.slot_emit(slot, EmbedEvent::DoublePress { id, key });
             tx.live_only();
         }));
     }
     if props.on_focus {
         let is_input = kind == NodeKind::TextInput;
         out = out.on_focus_change(move |s: &mut EmbedState, focused, tx| {
-            let key = s.node_key_owned(id);
-            s.emit(EmbedEvent::Focus { id, key, focused });
+            let key = s.slot_node_key_owned(slot, id);
+            s.slot_emit(slot, EmbedEvent::Focus { id, key, focused });
             if !is_input {
                 tx.live_only();
             }
@@ -344,20 +366,23 @@ fn apply_event_and_a11y_props(
     }
     if props.on_hover {
         out = out.on_hover_change(move |s: &mut EmbedState, hovered, tx| {
-            let key = s.node_key_owned(id);
-            s.emit(EmbedEvent::Hover { id, key, hovered });
+            let key = s.slot_node_key_owned(slot, id);
+            s.slot_emit(slot, EmbedEvent::Hover { id, key, hovered });
             tx.live_only();
         });
     }
     if want_rect {
         out = out.on_layout_tx(move |s: &mut EmbedState, rect, tx| {
-            let key = s.node_key_owned(id);
-            s.emit(EmbedEvent::LayoutRect {
-                id,
-                key,
-                rect,
-                scale: tx.scale(),
-            });
+            let key = s.slot_node_key_owned(slot, id);
+            s.slot_emit(
+                slot,
+                EmbedEvent::LayoutRect {
+                    id,
+                    key,
+                    rect,
+                    scale: tx.scale(),
+                },
+            );
             tx.live_only();
         });
     }
@@ -382,6 +407,7 @@ fn apply_event_and_a11y_props(
 /// ROSAS: key actions, drags and scroll offsets (see [`crate::EmbedEvent`]).
 fn apply_rosas_props(
     mut out: El,
+    slot: SlotTarget,
     id: NodeId,
     key: Option<&str>,
     props: &NodeProps,
@@ -390,39 +416,45 @@ fn apply_rosas_props(
     for action in &props.actions {
         let action = action.clone();
         out = out.on_action_id(action.clone(), move |s: &mut EmbedState, tx: &mut Tx| {
-            let key = s.node_key_owned(id);
-            s.emit(EmbedEvent::Action {
-                id,
-                key,
-                action: action.clone(),
-            });
+            let key = s.slot_node_key_owned(slot, id);
+            s.slot_emit(
+                slot,
+                EmbedEvent::Action {
+                    id,
+                    key,
+                    action: action.clone(),
+                },
+            );
             tx.live_only();
             true
         });
     }
     if props.on_drag {
         out = out.on_drag(move |s: &mut EmbedState, d: &mut Drag, tx: &mut Tx| {
-            let key = s.node_key_owned(id);
+            let key = s.slot_node_key_owned(slot, id);
             let [wx, wy] = d.window_point();
             let phase = match d.phase {
                 Phase::Down => DragPhase::Down,
                 Phase::Move => DragPhase::Move,
                 Phase::Up => DragPhase::Up,
             };
-            s.emit(EmbedEvent::Drag {
-                id,
-                key,
-                phase,
-                x: d.x,
-                y: d.y,
-                start_x: d.start_x,
-                start_y: d.start_y,
-                wx,
-                wy,
-                dx: d.dx,
-                dy: d.dy,
-                cancelled: d.cancelled(),
-            });
+            s.slot_emit(
+                slot,
+                EmbedEvent::Drag {
+                    id,
+                    key,
+                    phase,
+                    x: d.x,
+                    y: d.y,
+                    start_x: d.start_x,
+                    start_y: d.start_y,
+                    wx,
+                    wy,
+                    dx: d.dx,
+                    dy: d.dy,
+                    cancelled: d.cancelled(),
+                },
+            );
             tx.live_only();
         });
     }
@@ -430,13 +462,16 @@ fn apply_rosas_props(
     if props.on_context_menu {
         out = out.on_secondary_press(
             move |s: &mut EmbedState, p: rune::PointerPress, tx: &mut Tx| {
-                let key = s.node_key_owned(id);
-                s.emit(EmbedEvent::ContextMenu {
-                    id,
-                    key,
-                    x: p.x,
-                    y: p.y,
-                });
+                let key = s.slot_node_key_owned(slot, id);
+                s.slot_emit(
+                    slot,
+                    EmbedEvent::ContextMenu {
+                        id,
+                        key,
+                        x: p.x,
+                        y: p.y,
+                    },
+                );
                 tx.live_only();
             },
         );

@@ -16,7 +16,7 @@ use rosas_embed::{ColorSpec, HeadlessEmbed, HostCommand, NodeId, NodeKind};
 use rune::{Env, Key, KeyEvent, Mods};
 
 use crate::HostOptions;
-use crate::native::{Backend, Counters, Incoming, Sent, Sink};
+use crate::native::{Backend, Counters, Incoming, SecondaryMap, Sent, Sink};
 use crate::tray::MockTray;
 
 /// What Rune draws for a node ([`Headless::presented`]).
@@ -35,6 +35,7 @@ pub struct Headless {
     animated: Rc<RefCell<Vec<bool>>>,
     counters: Arc<Counters>,
     mock_tray: Rc<RefCell<MockTray>>,
+    secondary: SecondaryMap,
     tx: mpsc::Sender<Incoming>,
     done: bool,
     /// Time spent in Rune's frames (layout, motion) run by `settle`, and how many.
@@ -80,6 +81,7 @@ impl Headless {
         let log = Rc::clone(&backend.log);
         let animated = Rc::clone(&backend.animated);
         let mock_tray = backend.mock_tray.clone().expect("headless has mock tray");
+        let secondary = Rc::clone(&backend.secondary);
         let tx = backend.tx.clone();
         let mut vm = crate::load_vm_deferred(path, backend, options).map_err(|e| e.to_string())?;
         vm.start_entry().map_err(|e| e.to_string())?;
@@ -91,6 +93,7 @@ impl Headless {
             animated,
             counters,
             mock_tray,
+            secondary,
             tx,
             done: false,
             frame_time: Duration::ZERO,
@@ -269,6 +272,10 @@ impl Headless {
             // A 60 Hz frame: Rune hands a paste to the focused field a frame after the key.
             let t = Instant::now();
             self.embed.borrow_mut().frame(1.0 / 60.0);
+            let secs: Vec<_> = self.secondary.borrow().values().cloned().collect();
+            for sec in secs {
+                sec.borrow_mut().frame(1.0 / 60.0);
+            }
             self.frame_time += t.elapsed();
             self.frames += 1;
             self.until("the program to handle its events", |h| {
@@ -564,6 +571,112 @@ impl Headless {
         let _ = self
             .tx
             .send(Incoming::Tray(rune::TrayEvent::Menu(id.to_string())));
+        self.settle()
+    }
+
+    // ---- M7a: multiple windows ----
+
+    /// Sorted ids of currently open secondary windows.
+    pub fn windows(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.secondary.borrow().keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    fn secondary_node_by_key(embed: &HeadlessEmbed, key: &str) -> Option<NodeId> {
+        let store = embed.store();
+        let mut stack = vec![store.root()?];
+        while let Some(id) = stack.pop() {
+            if store.node_key(id) == Some(key) {
+                return Some(id);
+            }
+            stack.extend(store.children_of(id).unwrap_or_default());
+        }
+        None
+    }
+
+    /// All text nodes in secondary window `id`, in tree order.
+    pub fn window_texts(&self, id: &str) -> Result<Vec<String>, String> {
+        let embed = self
+            .secondary
+            .borrow()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("unknown window `{id}`"))?;
+        let embed = embed.borrow();
+        let store = embed.store();
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = store.root().into_iter().collect();
+        while let Some(nid) = stack.pop() {
+            if store.node_kind(nid) == Some(NodeKind::Text)
+                && let Some(text) = store.props_of(nid).and_then(|p| p.text.clone())
+            {
+                out.push(text);
+            }
+            if let Some(children) = store.children_of(nid) {
+                stack.extend(children.iter().rev());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether secondary window `id` exists and contains a node with `key`.
+    pub fn window_has(&self, id: &str, key: &str) -> bool {
+        let Some(embed) = self.secondary.borrow().get(id).cloned() else {
+            return false;
+        };
+        let embed = embed.borrow();
+        Self::secondary_node_by_key(&embed, key).is_some()
+    }
+
+    /// Clicks the node with `key` inside secondary window `id` and settles.
+    pub fn window_click_at(&mut self, id: &str, key: &str) -> Result<(), String> {
+        let embed = self
+            .secondary
+            .borrow()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("unknown window `{id}`"))?;
+        let [x, y, w, h] = {
+            let mut e = embed.borrow_mut();
+            e.frame(0.0);
+            let nid = Self::secondary_node_by_key(&e, key)
+                .ok_or_else(|| format!("no node `{key}` in window `{id}`"))?;
+            e.node_rect(nid)
+                .ok_or_else(|| format!("node `{key}` in window `{id}` is not laid out"))?
+        };
+        {
+            let mut e = embed.borrow_mut();
+            e.pointer_move(x + w / 2.0, y + h / 2.0);
+            e.pointer_down(x + w / 2.0, y + h / 2.0);
+            e.pointer_up(x + w / 2.0, y + h / 2.0);
+        }
+        self.settle()
+    }
+
+    /// Sends a key chord to secondary window `id` and settles.
+    pub fn window_key(&mut self, id: &str, chord: &str) -> Result<(), String> {
+        let embed = self
+            .secondary
+            .borrow()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("unknown window `{id}`"))?;
+        let ev = parse_key(chord)?;
+        embed.borrow_mut().key(ev);
+        self.animate(0.1)
+    }
+
+    /// Simulates the user closing secondary window `id` via the OS close button and settles.
+    pub fn window_close(&mut self, id: &str) -> Result<(), String> {
+        if self.secondary.borrow_mut().remove(id).is_none() {
+            return Err(format!("unknown window `{id}`"));
+        }
+        self.counters.incoming.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(Incoming::Secondary {
+            window: id.to_string(),
+            event: rosas_embed::EmbedEvent::Unmounted,
+        });
         self.settle()
     }
 

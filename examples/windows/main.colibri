@@ -1,0 +1,62 @@
+// Multiple native windows sharing one state object.
+//
+//     cargo run -p rosas-run -- examples/windows
+import rosas as gui
+import rosas_kit as ui
+
+class Model {
+    count: int = 0
+}
+
+class InspectorView {
+    state: Model
+}
+
+impl gui.View for InspectorView {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let t = cx.theme()
+        return gui.col().key("insp-root").pad(t.s5).gap(t.s3).children([
+            ui.heading(cx, "Inspector"),
+            ui.text(cx, "Shared count: {self.state.count}").key("insp-count"),
+            gui.row().gap(t.s2).children([
+                ui.button(cx, "+1").primary().key("insp-inc").on_press(cx.handler(self, fn(v: InspectorView) {
+                    v.state.count += 1
+                })),
+                ui.button(cx, "Close").key("insp-close").on_press(cx.handler(self, fn(v: InspectorView) {
+                    cx.close_window("inspector")
+                })),
+            ]),
+        ])
+    }
+}
+
+class MainView {
+    state: Model = Model {}
+}
+
+impl gui.View for MainView {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        let t = cx.theme()
+        let open = cx.has_window("inspector")
+        return gui.col().key("root").pad(t.s5).gap(t.s3).children([
+            ui.heading(cx, "Main window"),
+            ui.text(cx, "Count: {self.state.count}").key("main-count"),
+            gui.row().gap(t.s2).children([
+                ui.button(cx, "+1").primary().key("inc").on_press(cx.handler(self, fn(m: MainView) {
+                    m.state.count += 1
+                })),
+                ui.button(cx, if open { "Close inspector" } else { "Open inspector" }).key("toggle-insp").on_press(cx.handler(self, fn(m: MainView) {
+                    if cx.has_window("inspector") {
+                        cx.close_window("inspector")
+                    } else {
+                        cx.open_window("inspector", "Inspector", 360.0, 220.0, InspectorView { state: m.state })
+                    }
+                })),
+            ]),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Windows", MainView {}).theme(gui.Theme.light()).run()
+}

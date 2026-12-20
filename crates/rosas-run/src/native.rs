@@ -7,6 +7,7 @@
 //!   that changed state can end the app loop's wait without a UI event.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -14,13 +15,18 @@ use std::sync::{Arc, Mutex};
 
 use colibri_runtime::{Ctx, Error, Vm};
 use rosas_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed, HostCommand, TreeOp};
+use rune::Env;
 
 use crate::tray::{MockTray, TrayBackend};
 
-/// What the event channel carries: a Rune event, a tray event, or a wake-up from `rosas_native.wake()`.
+/// Map of open secondary headless embeds keyed by window id.
+pub type SecondaryMap = Rc<RefCell<HashMap<String, Rc<RefCell<HeadlessEmbed>>>>>;
+
+/// What the event channel carries: a Rune event, a secondary-window event, a tray event, or a wake-up.
 #[derive(Debug)]
 pub enum Incoming {
     Rune(EmbedEvent),
+    Secondary { window: String, event: EmbedEvent },
     Tray(rune::TrayEvent),
     Wake,
 }
@@ -127,7 +133,9 @@ pub struct Backend {
     pub tray: Rc<RefCell<TrayBackend>>,
     /// Headless tray snapshot when backed by `Sink::Headless`.
     pub mock_tray: Option<Rc<RefCell<MockTray>>>,
-    /// Sender for injecting synthetic events (used by headless tray tests).
+    /// Open secondary headless windows (empty for `Sink::Window`).
+    pub secondary: SecondaryMap,
+    /// Sender for injecting synthetic events (used by headless tray and window tests).
     pub tx: Sender<Incoming>,
 }
 
@@ -165,9 +173,38 @@ impl Backend {
             closed: Rc::new(Cell::new(false)),
             tray: Rc::new(RefCell::new(tray)),
             mock_tray,
+            secondary: Rc::new(RefCell::new(HashMap::new())),
             tx,
         }
     }
+}
+
+fn encode_secondary_event(window: &str, event: &EmbedEvent) -> String {
+    if matches!(event, EmbedEvent::Unmounted) {
+        return serde_json::json!({
+            "type": "window_closed",
+            "window": window,
+        })
+        .to_string();
+    }
+    let Ok(raw) = rosas_embed::encode_event_json(event) else {
+        return serde_json::json!({
+            "type": "error",
+            "window": window,
+            "message": "failed to encode secondary window event",
+        })
+        .to_string();
+    };
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return raw;
+    };
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "window".to_string(),
+            serde_json::Value::String(window.to_string()),
+        );
+    }
+    val.to_string()
 }
 
 fn encode_tray_event(event: &rune::TrayEvent) -> String {
@@ -204,19 +241,24 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         counters,
         tray,
         mock_tray: _,
-        tx: _,
+        secondary,
+        tx,
     } = backend;
     let mut module = vm.module("rosas_native");
     let events_for_try = Arc::clone(&events);
 
     let sent_count = Rc::clone(&sent);
+    let sink_for_send = match &sink {
+        Sink::Window(h) => Sink::Window(h.clone()),
+        Sink::Headless(e) => Sink::Headless(Rc::clone(e)),
+    };
     module.register_fn("send", move |line: String| -> Result<(), String> {
         if let Some(res) = tray.borrow_mut().dispatch(&line) {
             res?;
             sent_count.set(sent_count.get() + 1);
             return Ok(());
         }
-        let result = match &sink {
+        let result = match &sink_for_send {
             Sink::Window(handle) => rosas_embed::dispatch_ndjson_line(handle, &line).map(|_| ()),
             Sink::Headless(embed) => rosas_embed::parse_command_json(line.trim()).and_then(|cmd| {
                 let summary = summarize(&cmd);
@@ -250,6 +292,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
                 UNMOUNTED.to_string()
             }
             Some(Incoming::Wake) => WAKE.to_string(),
+            Some(Incoming::Secondary { window, event }) => encode_secondary_event(&window, &event),
             Some(Incoming::Tray(ev)) => encode_tray_event(&ev),
             Some(Incoming::Rune(event)) => rosas_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
@@ -273,16 +316,114 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         match event {
             Incoming::Rune(EmbedEvent::Unmounted) => UNMOUNTED.to_string(),
             Incoming::Wake => WAKE.to_string(),
+            Incoming::Secondary { window, event } => encode_secondary_event(&window, &event),
             Incoming::Tray(ev) => encode_tray_event(&ev),
             Incoming::Rune(event) => rosas_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
         }
     })?;
 
+    let wake_counters_for_win = Arc::clone(&wake_counters);
     module.register_fn("wake", move || {
         // A closed channel means the program is ending; nobody is left to wake.
         wake_counters.incoming.fetch_add(1, Ordering::SeqCst);
         let _ = wake.send(Incoming::Wake);
     })?;
+
+    // Secondary windows: `open_window`, `close_window`, `send_to`.
+    let open_sink = match &sink {
+        Sink::Window(h) => Some(h.clone()),
+        Sink::Headless(_) => None,
+    };
+    let open_sec = Rc::clone(&secondary);
+    let open_tx = tx.clone();
+    let open_counters = Arc::clone(&wake_counters_for_win);
+    module.register_fn(
+        "open_window",
+        move |id: String, title: String, w: f64, h: f64| -> Result<(), String> {
+            let size = (w as f32, h as f32);
+            if let Some(handle) = &open_sink {
+                let ev_tx = open_tx.clone();
+                let ev_counters = Arc::clone(&open_counters);
+                let win_id = id.clone();
+                handle.open_secondary(id, title, size, move |event| {
+                    ev_counters.incoming.fetch_add(1, Ordering::SeqCst);
+                    let _ = ev_tx.send(Incoming::Secondary {
+                        window: win_id.clone(),
+                        event,
+                    });
+                })
+            } else {
+                let mut map = open_sec.borrow_mut();
+                if map.contains_key(&id) {
+                    return Err(format!("window `{id}` is already open"));
+                }
+                let embed = HeadlessEmbed::new(size, Env::new(true, 1.0));
+                let ev_tx = open_tx.clone();
+                let ev_counters = Arc::clone(&open_counters);
+                let win_id = id.clone();
+                embed.set_on_event(move |event| {
+                    ev_counters.incoming.fetch_add(1, Ordering::SeqCst);
+                    let _ = ev_tx.send(Incoming::Secondary {
+                        window: win_id.clone(),
+                        event,
+                    });
+                });
+                map.insert(id, Rc::new(RefCell::new(embed)));
+                Ok(())
+            }
+        },
+    )?;
+
+    let close_sink = match &sink {
+        Sink::Window(h) => Some(h.clone()),
+        Sink::Headless(_) => None,
+    };
+    let close_sec = Rc::clone(&secondary);
+    let close_tx = tx;
+    let close_counters = wake_counters_for_win;
+    module.register_fn("close_window", move |id: String| -> Result<(), String> {
+        if let Some(handle) = &close_sink {
+            handle.close_secondary(&id)
+        } else if close_sec.borrow_mut().remove(&id).is_some() {
+            close_counters.incoming.fetch_add(1, Ordering::SeqCst);
+            let _ = close_tx.send(Incoming::Secondary {
+                window: id,
+                event: EmbedEvent::Unmounted,
+            });
+            Ok(())
+        } else {
+            Err(format!("unknown window `{id}`"))
+        }
+    })?;
+
+    let send_sink = match &sink {
+        Sink::Window(h) => Some(h.clone()),
+        Sink::Headless(_) => None,
+    };
+    let send_sec = secondary;
+    let sent_sec = sent;
+    module.register_fn(
+        "send_to",
+        move |id: String, line: String| -> Result<(), String> {
+            if let Some(handle) = &send_sink {
+                handle
+                    .dispatch_secondary_ndjson(&id, &line)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let embed = send_sec
+                    .borrow()
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown window `{id}`"))?;
+                rosas_embed::parse_command_json(line.trim())
+                    .and_then(|cmd| embed.borrow_mut().dispatch(cmd))
+                    .map_err(|e| e.to_string())?;
+            }
+            sent_sec.set(sent_sec.get() + 1);
+            Ok(())
+        },
+    )?;
     Ok(())
 }

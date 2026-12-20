@@ -743,6 +743,7 @@ pub struct Event {
     @skip_none pub rect: List[float]? = none
     @skip_none pub item_id: str? = none
     @skip_none pub shown: bool? = none
+    @skip_none pub window: str? = none
 }
 
 pub fn parse_event(line: str) -> Event? {

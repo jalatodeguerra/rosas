@@ -51,6 +51,10 @@ Search for `ROSAS` in the sources for each spot.
    `PropsPatch::on_context_menu`) installs `El::on_secondary_press`;
    `EmbedEvent::ContextMenu { id, key, x, y }` reports the press position in logical window
    points. `HeadlessEmbed::secondary_click` / `right_click_node` drive it in headless tests.
+10. **Multiple windows.** `EmbedState` carries up to 16 secondary window slots (`SecondaryState`)
+    addressed by `SlotTarget::{Primary, Secondary(slot)}`. `EmbedHandle::open_secondary`,
+    `close_secondary`, and `dispatch_secondary_ndjson` host secondary native windows via Rune's
+    `AppHandle::open_shared_window(SharedWindowSpec)` with independent trees and event queues.
 
 ## Updating
 
