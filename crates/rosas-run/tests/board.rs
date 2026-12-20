@@ -898,3 +898,129 @@ fn board_timing() {
     println!("list scroll step: {:?} each", t.elapsed() / 10);
     run.close().unwrap();
 }
+
+fn window_type_text(run: &mut Headless, win: &str, text: &str) {
+    for ch in text.chars() {
+        let chord = if ch == ' ' {
+            "space".to_string()
+        } else {
+            ch.to_string()
+        };
+        run.window_key(win, &chord).unwrap();
+    }
+}
+
+#[test]
+fn command_palette_filters_and_runs_commands() {
+    let (mut run, _dir) = start("palette");
+    assert!(!run.has("palette.pop"));
+
+    run.key("ctrl-k").unwrap();
+    assert!(run.has("palette.pop"), "ctrl-k opens command palette");
+    assert_eq!(run.focused().as_deref(), Some("palette.search"));
+
+    // Filter to List view and run with Enter.
+    run.type_text("list").unwrap();
+    assert!(run.has("palette.opt0"));
+    run.key("enter").unwrap();
+    assert!(!run.has("palette.pop"), "running command closes palette");
+    assert!(run.has("rows"), "board switched to list view");
+
+    // Re-open with ctrl-k and close with Escape.
+    run.key("ctrl-k").unwrap();
+    assert!(run.has("palette.pop"));
+    run.key("escape").unwrap();
+    assert!(!run.has("palette.pop"), "escape closes palette");
+    run.close().unwrap();
+}
+
+#[test]
+fn right_click_context_menu_moves_and_deletes_card() {
+    let (mut run, dir) = start("card-ctx");
+    assert!(!run.has("cardmenu.pop"));
+
+    let card1_title = saved_card(&dir, 1)["title"].as_str().unwrap().to_string();
+    run.right_click_at("card-1").unwrap();
+    assert!(
+        run.has("cardmenu.pop"),
+        "right-clicking a card opens card context menu"
+    );
+
+    // Open "Move to" submenu (opt2: Open=0, Pop out=1, Move to=2) and pick Done (last other col).
+    run.hover("cardmenu.opt2").unwrap();
+    assert!(
+        run.has("cardmenu.sub2.pop"),
+        "hovering Move to opens column submenu"
+    );
+    run.click_at("cardmenu.sub2.opt2").unwrap();
+    assert!(!run.has("cardmenu.pop"));
+    autosave(&mut run);
+    assert!(saved_column(&dir, 3).contains(&card1_title));
+    assert!(!saved_column(&dir, 0).contains(&card1_title));
+
+    // Right-click card-3 and delete via context menu (opt4: after separator).
+    let card3_title = saved_card(&dir, 3)["title"].as_str().unwrap().to_string();
+    run.right_click_at("card-3").unwrap();
+    assert!(run.has("cardmenu.pop"));
+    run.click_at("cardmenu.opt4").unwrap();
+    assert!(run.has("confirm"), "delete opens confirm dialog");
+    run.click_at("confirm-ok").unwrap();
+    assert!(!run.has("card-3"));
+    autosave(&mut run);
+    assert!(!saved_column(&dir, 0).contains(&card3_title));
+    run.close().unwrap();
+}
+
+#[test]
+fn popout_card_window_edits_live_sync_with_main_board() {
+    let (mut run, dir) = start("popout");
+    run.click_at("card-8").unwrap();
+    assert!(run.has("panel"));
+    run.click_at("panel-popout").unwrap();
+
+    assert_eq!(run.windows(), vec!["card-8"]);
+    assert!(!run.has("panel"), "docked panel closes on pop out");
+    assert!(run.window_has("card-8", "panel-title"));
+
+    // Edit title in the pop-out window.
+    run.window_click_at("card-8", "panel-title").unwrap();
+    run.window_key("card-8", "ctrl-a").unwrap();
+    window_type_text(&mut run, "card-8", "Popout synced title");
+    assert!(
+        has_text(&run, "Popout synced title"),
+        "main board live-updates from pop-out window: {:?}",
+        run.texts()
+    );
+
+    // Add and toggle a checklist item in the pop-out window.
+    run.window_click_at("card-8", "check-new").unwrap();
+    window_type_text(&mut run, "card-8", "check popout");
+    run.window_key("card-8", "enter").unwrap();
+    run.animate(0.5).unwrap();
+    assert!(run.window_has("card-8", "check-progress"));
+    assert!(
+        run.window_texts("card-8")
+            .unwrap()
+            .iter()
+            .any(|t| t == "0/1")
+    );
+    run.window_click_at("card-8", "check-box-0").unwrap();
+    assert!(
+        run.window_texts("card-8")
+            .unwrap()
+            .iter()
+            .any(|t| t == "1/1")
+    );
+
+    // Autosave persists changes made in the pop-out window.
+    autosave(&mut run);
+    let c = saved_card(&dir, 8);
+    assert_eq!(c["title"], "Popout synced title");
+    assert_eq!(c["checks"][0]["text"], "check popout");
+    assert_eq!(c["checks"][0]["done"], true);
+
+    // Closing the pop-out window cleans up.
+    run.window_close("card-8").unwrap();
+    assert!(run.windows().is_empty());
+    run.close().unwrap();
+}

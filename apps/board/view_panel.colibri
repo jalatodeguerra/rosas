@@ -52,7 +52,16 @@ fn label_toggle(cx: gui.Cx, c: state.Ctl, card: model.Card, l: model.Label) -> g
     return e
 }
 
-fn checklist(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
+struct DraftOps {
+    due: str
+    check: str
+    comment: str
+    set_due: fn(str)
+    set_check: fn(str)
+    set_comment: fn(str)
+}
+
+fn checklist(cx: gui.Cx, c: state.Ctl, card: model.Card, d: DraftOps) -> gui.El {
     let t = cx.theme()
     let id = card.id
     let n = card.checks.len()
@@ -61,11 +70,7 @@ fn checklist(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
     sec.child(section(cx, "Checklist", if n > 0 { "{done}/{n}" } else { "" }))
     if n > 0 {
         let frac = float(done) / float(n)
-        let bar = gui.row().h(6.0).shrink(0.0).radius(3.0).fill(t.surface_active)
-        if frac > 0.0 {
-            bar.child(gui.col().key("check-progress").w_frac(frac).h_full().radius(3.0).fill(t.success))
-        }
-        sec.child(bar)
+        sec.child(ui.progress(cx, frac).success().h(6.0).key("check-progress"))
     }
     for i in 0..n {
         let ch = card.checks[i]
@@ -79,17 +84,18 @@ fn checklist(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
         }))
         sec.child(row)
     }
-    sec.child(widgets.line_input(cx, "check-new", c.check_draft, "Add an item", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
-        cc.check_draft = s
-    }), fn(s: str) {
+    sec.child(widgets.line_input(cx, "check-new", d.check, "Add an item", fn(s: str) {
+        d.set_check(s)
+        cx.notify()
+    }, fn(s: str) {
         c.add_check(id, s)
-        c.check_draft = ""
+        d.set_check("")
         cx.notify()
     }))
     return sec
 }
 
-fn comments(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
+fn comments(cx: gui.Cx, c: state.Ctl, card: model.Card, d: DraftOps) -> gui.El {
     let t = cx.theme()
     let id = card.id
     let sec = gui.col().gap(t.s3)
@@ -109,46 +115,28 @@ fn comments(cx: gui.Cx, c: state.Ctl, card: model.Card) -> gui.El {
     }
     let post = fn(s: str) {
         c.add_comment(id, s)
-        c.comment_draft = ""
+        d.set_comment("")
     }
-    sec.child(widgets.area_input(cx, "comment-new", c.comment_draft, "Write a comment...", 64.0, cx.input_handler(c, fn(cc: state.Ctl, s: str) {
-        cc.comment_draft = s
-    }), fn(s: str) {
+    sec.child(widgets.area_input(cx, "comment-new", d.comment, "Write a comment...", 64.0, fn(s: str) {
+        d.set_comment(s)
+        cx.notify()
+    }, fn(s: str) {
         post(s)
         cx.notify()
     }))
     sec.child(gui.row().justify("end").child(
-        ui.button(cx, "Comment").primary().sm().key("comment-post").disabled_if(c.comment_draft.trim() == "").on_press(widgets.run(cx, fn() {
-            post(c.comment_draft)
+        ui.button(cx, "Comment").primary().sm().key("comment-post").disabled_if(d.comment.trim() == "").on_press(widgets.run(cx, fn() {
+            post(d.comment)
         }))
     ))
     return sec
 }
 
-// The panel, or `none` when no card is open.
-pub fn panel(cx: gui.Cx, c: state.Ctl) -> gui.El? {
-    if c.open_id == 0 {
-        return none
-    }
-    let found = c.card(c.open_id)
-    if let none = found {
-        return none
-    }
-    let card = found.expect("checked")
+fn card_body(cx: gui.Cx, c: state.Ctl, card: model.Card, d: DraftOps) -> gui.El {
     let t = cx.theme()
     let b = c.board()
     let id = card.id
     let spot = b.find(id).expect("the card is on the board")
-
-    let head = gui.row().key("panel-head").h(52.0).shrink(0.0).px(t.s5).gap(t.s2).align("center")
-    head.child(ui.badge(cx, b.key_of(id)).key("panel-key"))
-    head.child(gui.spacer())
-    head.child(widgets.danger_ghost(cx, "panel-delete", "Delete card", fn() {
-        c.ask_confirm("card", id)
-    }))
-    head.child(widgets.icon_btn(cx, "panel-close", widgets.G_CLOSE, "Close panel", fn() {
-        c.close_panel()
-    }))
 
     let body = gui.col().gap(t.s4).px(t.s5).pt(t.s2).pb(t.s6)
     let title = widgets.line_input(cx, "panel-title", card.title, "Card title", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
@@ -177,25 +165,24 @@ pub fn panel(cx: gui.Cx, c: state.Ctl) -> gui.El? {
     props.child(prop_row(cx, "Assignee", ui.select(cx, people, who, cx.int_handler(c, fn(cc: state.Ctl, i: int) {
         cc.set_assignee(id, if i == 0 { "" } else { people[i] })
     })).key("panel-assignee")))
-    if c.due_card != id {
-        c.due_card = id
-        c.due_draft = card.due
-    }
-    let bad = !model.valid_due(c.due_draft)
+    let bad = !model.valid_due(d.due)
     let due = gui.col().gap(4.0)
     due.child(gui.row().gap(t.s2).align("center").children([
-        widgets.line_input(cx, "panel-due", c.due_draft, "YYYY-MM-DD", cx.input_handler(c, fn(cc: state.Ctl, s: str) {
-            cc.due_draft = s.trim()
-            if model.valid_due(cc.due_draft) {
-                cc.set_due(id, cc.due_draft)
+        widgets.line_input(cx, "panel-due", d.due, "YYYY-MM-DD", fn(s: str) {
+            let trimmed = s.trim()
+            d.set_due(trimmed)
+            if model.valid_due(trimmed) {
+                c.set_due(id, trimmed)
             }
-        }), fn(s: str) {}).grow(1.0),
+            cx.notify()
+        }, fn(s: str) {}).grow(1.0),
         ui.button(cx, "Today").ghost().sm().key("panel-due-today").on_press(widgets.run(cx, fn() {
-            c.due_draft = model.today()
-            c.set_due(id, c.due_draft)
+            let td = model.today()
+            d.set_due(td)
+            c.set_due(id, td)
         })),
         ui.button(cx, "Clear").ghost().sm().key("panel-due-clear").on_press(widgets.run(cx, fn() {
-            c.due_draft = ""
+            d.set_due("")
             c.set_due(id, "")
         })),
     ]))
@@ -216,8 +203,139 @@ pub fn panel(cx: gui.Cx, c: state.Ctl) -> gui.El? {
             cc.set_desc(id, s)
         }), fn(s: str) {}),
     ]))
-    body.child(checklist(cx, c, card))
-    body.child(comments(cx, c, card))
+    body.child(checklist(cx, c, card, d))
+    body.child(comments(cx, c, card, d))
+    return body
+}
+
+// Secondary window showing a popped-out card detail editor sharing live state with the main board.
+pub class PopoutCardView {
+    c: state.Ctl
+    card_id: int
+    win_id: str
+    due_card: int = 0
+    due_draft: str = ""
+    check_draft: str = ""
+    comment_draft: str = ""
+}
+
+impl gui.View for PopoutCardView {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        // Do NOT overwrite self.c.cx here; it must stay bound to the primary window.
+        let t = cx.theme()
+        let found = self.c.card(self.card_id)
+        if let none = found {
+            return gui.col().key("popout-missing").w_full().h_full().fill(t.surface)
+                .align("center").justify("center").gap(t.s3).children([
+                    gui.text("Card is not on the active board").size(t.t_md).color(t.text_muted),
+                    ui.button(cx, "Close").key("popout-close").on_press(widgets.run(cx, fn() {
+                        cx.close_window(self.win_id)
+                    })),
+                ])
+        }
+        let card = found.expect("checked")
+        let b = self.c.board()
+        let id = card.id
+        if self.due_card != id {
+            self.due_card = id
+            self.due_draft = card.due
+        }
+        let head = gui.row().key("popout-head").h(52.0).shrink(0.0).px(t.s5).gap(t.s2).align("center")
+        head.child(ui.badge(cx, b.key_of(id)).key("panel-key"))
+        head.child(gui.text("Pop-out").size(t.t_xs).color(t.text_faint))
+        head.child(gui.spacer())
+        head.child(widgets.icon_btn(cx, "popout-close", widgets.G_CLOSE, "Close window", fn() {
+            cx.close_window(self.win_id)
+        }))
+        let d = DraftOps {
+            due: self.due_draft,
+            check: self.check_draft,
+            comment: self.comment_draft,
+            set_due: fn(s: str) {
+                self.due_draft = s
+            },
+            set_check: fn(s: str) {
+                self.check_draft = s
+            },
+            set_comment: fn(s: str) {
+                self.comment_draft = s
+            },
+        }
+        let win = gui.col().key("popout").w_full().h_full().fill(t.surface)
+        win.child(head)
+        win.child(ui.divider(cx))
+        win.child(gui.scroll().key("panel-body").grow(1.0).shrink(1.0).min_h(0.0).child(card_body(cx, self.c, card, d)))
+        return win
+    }
+}
+
+// Opens a secondary window for card `id` (closing the docked panel if it shows the same card).
+pub fn open_popout(cx: gui.Cx, c: state.Ctl, id: int) {
+    if let some(card) = c.card(id) {
+        let b = c.board()
+        let wid = "card-{id}"
+        cx.open_window_with(
+            wid,
+            gui.WindowOpts {
+                title: "{b.key_of(id)} — {card.title}",
+                w: 480.0,
+                h: 720.0,
+                keymap: some(ui.keymap([])),
+            },
+            PopoutCardView { c: c, card_id: id, win_id: wid, due_card: id, due_draft: card.due },
+        )
+        if c.open_id == id {
+            c.close_panel()
+        }
+    }
+}
+
+// The panel, or `none` when no card is open.
+pub fn panel(cx: gui.Cx, c: state.Ctl) -> gui.El? {
+    if c.open_id == 0 {
+        return none
+    }
+    let found = c.card(c.open_id)
+    if let none = found {
+        return none
+    }
+    let card = found.expect("checked")
+    let t = cx.theme()
+    let b = c.board()
+    let id = card.id
+    if c.due_card != id {
+        c.due_card = id
+        c.due_draft = card.due
+    }
+
+    let head = gui.row().key("panel-head").h(52.0).shrink(0.0).px(t.s5).gap(t.s2).align("center")
+    head.child(ui.badge(cx, b.key_of(id)).key("panel-key"))
+    head.child(gui.spacer())
+    head.child(ui.button(cx, "Pop out").ghost().sm().key("panel-popout").on_press(widgets.run(cx, fn() {
+        open_popout(cx, c, id)
+    })))
+    head.child(widgets.danger_ghost(cx, "panel-delete", "Delete card", fn() {
+        c.ask_confirm("card", id)
+    }))
+    head.child(widgets.icon_btn(cx, "panel-close", widgets.G_CLOSE, "Close panel", fn() {
+        c.close_panel()
+    }))
+
+    let d = DraftOps {
+        due: c.due_draft,
+        check: c.check_draft,
+        comment: c.comment_draft,
+        set_due: fn(s: str) {
+            c.due_draft = s
+        },
+        set_check: fn(s: str) {
+            c.check_draft = s
+        },
+        set_comment: fn(s: str) {
+            c.comment_draft = s
+        },
+    }
+    let body = card_body(cx, c, card, d)
 
     let p = gui.col().key("panel").w(460.0).h_full().shrink(0.0).fill(t.surface)
     p.role("dialog").label("Card {b.key_of(id)}")
