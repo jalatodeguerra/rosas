@@ -17,6 +17,7 @@ use rune::{Env, Key, KeyEvent, Mods};
 
 use crate::HostOptions;
 use crate::native::{Backend, Counters, Incoming, Sent, Sink};
+use crate::tray::MockTray;
 
 /// What Rune draws for a node ([`Headless::presented`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +34,8 @@ pub struct Headless {
     log: Rc<RefCell<Vec<Sent>>>,
     animated: Rc<RefCell<Vec<bool>>>,
     counters: Arc<Counters>,
+    mock_tray: Rc<RefCell<MockTray>>,
+    tx: mpsc::Sender<Incoming>,
     done: bool,
     /// Time spent in Rune's frames (layout, motion) run by `settle`, and how many.
     frame_time: Duration,
@@ -76,6 +79,8 @@ impl Headless {
         let sent = Rc::clone(&backend.sent);
         let log = Rc::clone(&backend.log);
         let animated = Rc::clone(&backend.animated);
+        let mock_tray = backend.mock_tray.clone().expect("headless has mock tray");
+        let tx = backend.tx.clone();
         let mut vm = crate::load_vm_deferred(path, backend, options).map_err(|e| e.to_string())?;
         vm.start_entry().map_err(|e| e.to_string())?;
         Ok(Headless {
@@ -85,6 +90,8 @@ impl Headless {
             log,
             animated,
             counters,
+            mock_tray,
+            tx,
             done: false,
             frame_time: Duration::ZERO,
             frames: 0,
@@ -512,6 +519,52 @@ impl Headless {
             .clipboard()
             .text()
             .map(|t| t.to_string())
+    }
+
+    // ---- M6b: system tray ----
+
+    /// Snapshot of the active tray icon and menu, or `None` if no tray is registered.
+    pub fn tray(&self) -> Option<MockTray> {
+        let t = self.mock_tray.borrow();
+        if t.active { Some(t.clone()) } else { None }
+    }
+
+    /// Simulates a primary click on the system tray icon and settles.
+    pub fn tray_activate(&mut self) -> Result<(), String> {
+        if !self.mock_tray.borrow().active {
+            return Err("no active tray icon".into());
+        }
+        self.counters.incoming.fetch_add(1, Ordering::SeqCst);
+        let _ = self
+            .tx
+            .send(Incoming::Tray(rune::TrayEvent::Activate { token: None }));
+        self.settle()
+    }
+
+    /// Simulates the OS opening the tray context menu and settles.
+    pub fn tray_menu_opened(&mut self) -> Result<(), String> {
+        if !self.mock_tray.borrow().active {
+            return Err("no active tray icon".into());
+        }
+        self.counters.incoming.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(Incoming::Tray(rune::TrayEvent::MenuOpened));
+        self.settle()
+    }
+
+    /// Simulates clicking an enabled tray menu item by `id` and settles.
+    pub fn tray_menu_click(&mut self, id: &str) -> Result<(), String> {
+        let ok = {
+            let t = self.mock_tray.borrow();
+            t.active && t.find_enabled_item(id)
+        };
+        if !ok {
+            return Err(format!("no enabled tray menu item `{id}`"));
+        }
+        self.counters.incoming.fetch_add(1, Ordering::SeqCst);
+        let _ = self
+            .tx
+            .send(Incoming::Tray(rune::TrayEvent::Menu(id.to_string())));
+        self.settle()
     }
 
     fn node_or_err(&self, key: &str) -> Result<NodeId, String> {

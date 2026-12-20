@@ -15,10 +15,13 @@ use std::sync::{Arc, Mutex};
 use colibri_runtime::{Ctx, Error, Vm};
 use rosas_embed::{EmbedEvent, EmbedHandle, HeadlessEmbed, HostCommand, TreeOp};
 
-/// What the event channel carries: a Rune event, or a wake-up from `rosas_native.wake()`.
+use crate::tray::{MockTray, TrayBackend};
+
+/// What the event channel carries: a Rune event, a tray event, or a wake-up from `rosas_native.wake()`.
 #[derive(Debug)]
 pub enum Incoming {
     Rune(EmbedEvent),
+    Tray(rune::TrayEvent),
     Wake,
 }
 
@@ -120,6 +123,12 @@ pub struct Backend {
     closed: Rc<Cell<bool>>,
     /// Event bookkeeping (see [`Counters`]); the sender of `events` must call `incoming += 1`.
     pub counters: Arc<Counters>,
+    /// System tray backend (real `rune::Tray` for windows, `MockTray` for headless tests).
+    pub tray: Rc<RefCell<TrayBackend>>,
+    /// Headless tray snapshot when backed by `Sink::Headless`.
+    pub mock_tray: Option<Rc<RefCell<MockTray>>>,
+    /// Sender for injecting synthetic events (used by headless tray tests).
+    pub tx: Sender<Incoming>,
 }
 
 impl Backend {
@@ -131,16 +140,51 @@ impl Backend {
         tx: Sender<Incoming>,
         counters: Arc<Counters>,
     ) -> Backend {
+        let (tray, mock_tray) = match &sink {
+            Sink::Window(_) => (
+                TrayBackend::Window {
+                    tray: None,
+                    tx: tx.clone(),
+                    counters: Arc::clone(&counters),
+                },
+                None,
+            ),
+            Sink::Headless(_) => {
+                let mock = Rc::new(RefCell::new(MockTray::default()));
+                (TrayBackend::Headless(Rc::clone(&mock)), Some(mock))
+            }
+        };
         Backend {
             counters,
             sink,
             events: Arc::new(Mutex::new(events)),
-            wake: tx,
+            wake: tx.clone(),
             sent: Rc::new(Cell::new(0)),
             log: Rc::new(RefCell::new(Vec::new())),
             animated: Rc::new(RefCell::new(Vec::new())),
             closed: Rc::new(Cell::new(false)),
+            tray: Rc::new(RefCell::new(tray)),
+            mock_tray,
+            tx,
         }
+    }
+}
+
+fn encode_tray_event(event: &rune::TrayEvent) -> String {
+    match event {
+        rune::TrayEvent::Activate { .. } => r#"{"type":"tray_activate"}"#.to_string(),
+        rune::TrayEvent::Menu(id) => serde_json::json!({
+            "type": "tray_menu",
+            "item_id": id,
+        })
+        .to_string(),
+        rune::TrayEvent::MenuOpened => r#"{"type":"tray_menu_opened"}"#.to_string(),
+        rune::TrayEvent::HostChanged(shown) => serde_json::json!({
+            "type": "tray_host",
+            "shown": shown,
+        })
+        .to_string(),
+        _ => r#"{"type":"tray_other"}"#.to_string(),
     }
 }
 
@@ -158,12 +202,20 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         animated,
         closed,
         counters,
+        tray,
+        mock_tray: _,
+        tx: _,
     } = backend;
     let mut module = vm.module("rosas_native");
     let events_for_try = Arc::clone(&events);
 
     let sent_count = Rc::clone(&sent);
     module.register_fn("send", move |line: String| -> Result<(), String> {
+        if let Some(res) = tray.borrow_mut().dispatch(&line) {
+            res?;
+            sent_count.set(sent_count.get() + 1);
+            return Ok(());
+        }
         let result = match &sink {
             Sink::Window(handle) => rosas_embed::dispatch_ndjson_line(handle, &line).map(|_| ()),
             Sink::Headless(embed) => rosas_embed::parse_command_json(line.trim()).and_then(|cmd| {
@@ -198,6 +250,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
                 UNMOUNTED.to_string()
             }
             Some(Incoming::Wake) => WAKE.to_string(),
+            Some(Incoming::Tray(ev)) => encode_tray_event(&ev),
             Some(Incoming::Rune(event)) => rosas_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
         }
@@ -220,6 +273,7 @@ pub fn register(vm: &mut Vm, backend: Backend) -> Result<(), Error> {
         match event {
             Incoming::Rune(EmbedEvent::Unmounted) => UNMOUNTED.to_string(),
             Incoming::Wake => WAKE.to_string(),
+            Incoming::Tray(ev) => encode_tray_event(&ev),
             Incoming::Rune(event) => rosas_embed::encode_event_json(&event)
                 .unwrap_or_else(|e| format!(r#"{{"type":"error","message":"{e}"}}"#)),
         }

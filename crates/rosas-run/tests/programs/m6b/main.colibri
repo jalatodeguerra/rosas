@@ -1,0 +1,104 @@
+// M6b test harness: native OS system tray API backed by MockTray in headless mode.
+import rosas as gui
+
+class T {
+    present: bool = true
+    checked: bool = false
+    opens: int = 0
+    activates: int = 0
+    last: str = "-"
+    init: bool = false
+}
+
+impl T {
+    fn spec(self, cx: gui.Cx) -> gui.Tray {
+        let mut tip = "Idle"
+        if self.checked {
+            tip = "Muted"
+        }
+        return gui.tray("Rosa's M6b")
+            .id("dev.rosas.m6b")
+            .tooltip(tip)
+            .icon_name("rosas-icon")
+            .on_activate(fn() {
+                self.activates += 1
+                self.last = "activate"
+                cx.notify()
+            })
+            .on_menu_open(fn() {
+                self.opens += 1
+                self.last = "opened"
+                cx.set_tray(self.spec_with_count(cx))
+                cx.notify()
+            })
+            .menu(self.menu_items(cx, "Open"))
+    }
+
+    fn spec_with_count(self, cx: gui.Cx) -> gui.Tray {
+        return gui.tray("Rosa's M6b")
+            .id("dev.rosas.m6b")
+            .tooltip("Opened {self.opens}")
+            .icon_name("rosas-icon")
+            .on_activate(fn() {
+                self.activates += 1
+                self.last = "activate"
+                cx.notify()
+            })
+            .on_menu_open(fn() {
+                self.opens += 1
+                self.last = "opened"
+                cx.set_tray(self.spec_with_count(cx))
+                cx.notify()
+            })
+            .menu(self.menu_items(cx, "Open #{self.opens}"))
+    }
+
+    fn menu_items(self, cx: gui.Cx, open_label: str) -> List[gui.TrayItem] {
+        return [
+            gui.TrayItem { id: "open", label: open_label, shortcut: "mod+o", run: fn() {
+                self.last = "open"
+                cx.notify()
+            } },
+            gui.TrayItem { id: "mute", kind: "check", label: "Mute", checked: self.checked, run: fn() {
+                self.checked = !self.checked
+                self.last = "mute:{self.checked}"
+                cx.set_tray(self.spec(cx))
+                cx.notify()
+            } },
+            gui.tray_submenu("Status", [
+                gui.TrayItem { id: "away", label: "Away", run: fn() {
+                    self.last = "away"
+                    cx.notify()
+                } },
+            ]),
+            gui.TrayItem { id: "disabled", label: "Disabled", enabled: false },
+            gui.tray_separator(),
+        ]
+    }
+}
+
+impl gui.View for T {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        if !self.init {
+            self.init = true
+            cx.set_tray(self.spec(cx))
+        }
+        let status = "present={self.present} checked={self.checked} opens={self.opens} activates={self.activates} last={self.last}"
+        return gui.col().key("root").gap(8).pad(16).children([
+            gui.text(status).key("status"),
+            gui.button("Remove").key("rm").on_press(cx.handler(self, fn(t: T) {
+                t.present = false
+                cx.remove_tray()
+            })),
+            gui.button("Restore").key("add").on_press(cx.handler(self, fn(t: T) {
+                t.present = true
+                cx.set_tray(t.spec(cx))
+            })),
+        ])
+    }
+}
+
+fn main() {
+    let initial = gui.tray("Boot").id("dev.rosas.boot").tooltip("Starting")
+    gui.App.new().window("M6b", T {}).tray(initial).run()
+}
