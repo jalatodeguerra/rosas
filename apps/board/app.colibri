@@ -15,6 +15,7 @@ pub fn keys() -> gui.Keymap {
         gui.bind("n", "app.new"),
         gui.bind("/", "app.search"),
         gui.bind("ctrl-s", "app.save"),
+        gui.bind("ctrl-k", "app.palette"),
     ])
 }
 
@@ -79,8 +80,17 @@ impl gui.View for state.Ctl {
         root.on_action("app.save", widgets.run(cx, fn() {
             self.flush()
         }))
+        root.on_action("app.palette", widgets.run(cx, fn() {
+            if self.palette {
+                self.close_palette()
+            } else {
+                self.open_palette()
+            }
+        }))
         root.on_action("ui.close", widgets.run(cx, fn() {
-            if self.menu != "" {
+            if self.palette {
+                self.close_palette()
+            } else if self.menu != "" {
                 self.menu = ""
             } else if self.composer >= 0 {
                 self.composer = -1

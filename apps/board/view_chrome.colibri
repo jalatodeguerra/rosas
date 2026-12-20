@@ -5,6 +5,7 @@ import rosas as gui
 import rosas_kit as ui
 import model
 import state
+import view_panel
 import widgets
 
 fn board_row(cx: gui.Cx, c: state.Ctl, i: int) -> gui.El {
@@ -54,6 +55,7 @@ pub fn sidebar(cx: gui.Cx, c: state.Ctl) -> gui.El {
         gui.text("n  new card").size(t.t_xs).color(t.text_faint),
         gui.text("/  search").size(t.t_xs).color(t.text_faint),
         gui.text("arrows  move, enter  open").size(t.t_xs).color(t.text_faint),
+        gui.text("ctrl-k  commands").size(t.t_xs).color(t.text_faint),
         gui.text("ctrl-s  save").size(t.t_xs).color(t.text_faint),
     ]))
     s.child(ui.divider(cx))
@@ -161,6 +163,137 @@ pub fn overlays(cx: gui.Cx, c: state.Ctl) {
     ] }, widgets.run(cx, fn() {
         c.menu = ""
     }).run)
+
+    // Card right-click context menu.
+    let card_menu_open = c.menu == "card" && c.menu_card != 0 && c.card(c.menu_card) != none
+    let card_items: List[ui.MenuItem] = []
+    if card_menu_open {
+        let cid = c.menu_card
+        let cur_col = if let some(s) = b.find(cid) { s.col } else { -1 }
+        let move_items: List[ui.MenuItem] = []
+        for j in 0..b.columns.len() {
+            if j != cur_col {
+                let col_idx = j
+                move_items.push(ui.menu_item(b.columns[col_idx].name, fn() {
+                    c.set_status(cid, col_idx)
+                }))
+            }
+        }
+        if move_items.len() == 0 {
+            move_items.push(ui.menu_disabled("No other columns"))
+        }
+        card_items.push(ui.menu_item("Open", fn() {
+            c.open_card(cid)
+        }))
+        card_items.push(ui.menu_item("Pop out in window", fn() {
+            view_panel.open_popout(cx, c, cid)
+        }))
+        card_items.push(ui.menu_submenu("Move to", move_items))
+        card_items.push(ui.menu_separator())
+        card_items.push(ui.menu_danger("Delete card", fn() {
+            c.ask_confirm("card", cid)
+        }))
+    }
+    ui.popup_menu(cx, "cardmenu", card_menu_open, c.menu_x, c.menu_y, card_items, widgets.run(cx, fn() {
+        c.menu = ""
+        c.menu_card = 0
+    }).run)
+
+    // Command palette (Ctrl+K).
+    let cmds: List[ui.CommandItem] = []
+    if c.palette {
+        cmds.push(ui.CommandItem {
+            label: "New card",
+            group: "Card",
+            shortcut: "n",
+            run: fn() {
+                let col_i = if c.sel != 0 {
+                    if let some(s) = c.board().find(c.sel) { s.col } else { 0 }
+                } else {
+                    0
+                }
+                if c.view == "list" {
+                    c.set_view("board")
+                }
+                c.composer = col_i
+                c.draft = ""
+                cx.focus("composer-input")
+            },
+        })
+        cmds.push(ui.CommandItem {
+            label: "New board",
+            group: "Board",
+            run: fn() {
+                c.ask(state.Prompt { kind: "new_board", title: "New board", label: "Name", ok: "Create", value: "" })
+            },
+        })
+        cmds.push(ui.CommandItem {
+            label: "Add column",
+            group: "Board",
+            run: fn() {
+                c.ask(state.Prompt { kind: "add_column", title: "Add column", label: "Name", ok: "Add", value: "" })
+            },
+        })
+        if c.view == "list" {
+            cmds.push(ui.CommandItem {
+                label: "Switch to Board view",
+                group: "View",
+                run: fn() {
+                    c.set_view("board")
+                },
+            })
+        } else {
+            cmds.push(ui.CommandItem {
+                label: "Switch to List view",
+                group: "View",
+                run: fn() {
+                    c.set_view("list")
+                },
+            })
+        }
+        cmds.push(ui.CommandItem {
+            label: "Toggle dark mode",
+            group: "View",
+            run: fn() {
+                c.set_dark(!c.dark())
+            },
+        })
+        cmds.push(ui.CommandItem {
+            label: "Save now",
+            group: "Board",
+            shortcut: "Ctrl+S",
+            run: fn() {
+                c.flush()
+            },
+        })
+        for i in 0..c.store.boards.len() {
+            if i != c.active {
+                let bi = i
+                cmds.push(ui.CommandItem {
+                    label: "Switch board: {c.store.boards[bi].name}",
+                    group: "Boards",
+                    run: fn() {
+                        c.select_board(bi)
+                    },
+                })
+            }
+        }
+        for col in b.columns {
+            for card in col.cards {
+                let cid = card.id
+                cmds.push(ui.CommandItem {
+                    label: "{b.key_of(cid)} {card.title}",
+                    group: "Open card",
+                    run: fn() {
+                        c.open_card(cid)
+                    },
+                })
+            }
+        }
+    }
+    ui.command_palette(cx, "palette", c.palette, cmds, fn() {
+        c.close_palette()
+    })
 
     // The text prompt.
     let open = if let some(p) = c.prompt { true } else { false }

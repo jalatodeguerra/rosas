@@ -1647,7 +1647,7 @@ pub fn combobox(cx: gui.Cx, options: List[str], selected: int, on_change: fn(int
                     cx.focus("{key}.opt{prev}")
                 }
             }))
-            let inp = gui.input().key("{key}.search").value(query).placeholder("Filter...")
+            let inp = gui.input().key("{key}.search").value(query).placeholder("Filter...").label("Filter options")
                 .h(30.0).px(8.0).fill(t.surface).radius(t.r_sm).border(1.0, t.border)
                 .color(t.text).size(t.t_sm)
             inp.on_input(fn(v: str) {
@@ -2074,7 +2074,7 @@ pub fn command_palette(cx: gui.Cx, key: str, open: bool, items: List[CommandItem
             cx.focus("{key}.opt{prev}")
         }
     }))
-    let inp = gui.input().key("{key}.search").value(query).placeholder("Type a command...")
+    let inp = gui.input().key("{key}.search").value(query).placeholder("Type a command...").label("Search commands")
         .h(36.0).px(12.0).fill(t.surface).radius(t.r_md).border(1.0, t.border)
         .color(t.text).size(t.t_md)
     inp.on_input(fn(v: str) {

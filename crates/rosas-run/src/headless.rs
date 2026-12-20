@@ -464,9 +464,13 @@ impl Headless {
     pub fn animate(&mut self, seconds: f64) -> Result<(), String> {
         {
             let mut embed = self.embed.borrow_mut();
+            let secs: Vec<_> = self.secondary.borrow().values().cloned().collect();
             let mut t = 0.0;
             while t < seconds {
                 embed.frame(1.0 / 60.0);
+                for sec in &secs {
+                    sec.borrow_mut().frame(1.0 / 60.0);
+                }
                 t += 1.0 / 60.0;
             }
         }

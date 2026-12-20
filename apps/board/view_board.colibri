@@ -85,6 +85,9 @@ pub fn card_el(cx: gui.Cx, c: state.Ctl, card: model.Card, ghost: bool) -> gui.E
     el.on_press(widgets.run(cx, fn() {
         c.open_card(id)
     }))
+    el.on_context_menu(fn(x: float, y: float) {
+        c.open_card_menu(id, x, y)
+    })
     // A card can be dragged unless a search hides some cards (the position would be a guess).
     if c.search.trim() == "" {
         el.on_drag(fn(d: gui.Drag) {

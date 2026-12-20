@@ -58,8 +58,10 @@ pub class Ctl {
     confirm: str = ""
     confirm_arg: int = 0
     menu: str = ""
+    menu_card: int = 0
     menu_x: float = 0.0
     menu_y: float = 0.0
+    palette: bool = false
     toasts: ui.Toasts = ui.Toasts.new()
     gen: int = 0
     // Counts changes to the board's data (`touch`); what a memoized card depends on.
@@ -97,7 +99,7 @@ pub fn open_store() -> Ctl {
 
 impl Ctl {
     // A dialog or menu is open: the window-wide keys (n, arrows, Enter) leave the board alone.
-    pub fn modal(self) -> bool => self.prompt != none || self.confirm != "" || self.menu != ""
+    pub fn modal(self) -> bool => self.prompt != none || self.confirm != "" || self.menu != "" || self.palette
 
     pub fn board(self) -> model.Board => self.store.boards[self.active]
 
@@ -258,9 +260,35 @@ impl Ctl {
         self.notify()
     }
 
+    pub fn open_palette(self) {
+        self.menu = ""
+        self.palette = true
+        self.notify()
+    }
+
+    pub fn close_palette(self) {
+        self.palette = false
+        self.notify()
+    }
+
+    pub fn open_card_menu(self, id: int, x: float, y: float) {
+        self.menu = "card"
+        self.menu_card = id
+        self.menu_x = x
+        self.menu_y = y
+        self.sel = id
+        self.notify()
+    }
+
     pub fn delete_card(self, id: int) {
         if self.open_id == id {
             self.open_id = 0
+        }
+        if let some(cx) = self.cx {
+            let wid = "card-{id}"
+            if cx.has_window(wid) {
+                cx.close_window(wid)
+            }
         }
         // The selection moves to a neighbour, so the keyboard keeps its place.
         if self.sel == id {
