@@ -1,0 +1,100 @@
+// Native OS system tray demo.
+//
+//     cargo run -p rosas-run -- examples/tray
+import rosas as gui
+import rosas_kit as ui
+
+class TrayApp {
+    present: bool = true
+    muted: bool = false
+    clicks: int = 0
+    last: str = "none"
+    init: bool = false
+}
+
+impl TrayApp {
+    fn build_tray(self, cx: gui.Cx) -> gui.Tray {
+        let color = if self.muted { "#d97706" } else { "#4f6bed" }
+        let tip = if self.muted { "Rosa's (muted)" } else { "Rosa's (active)" }
+        return gui.tray("Rosa's")
+            .id("dev.rosas.tray_demo")
+            .tooltip(tip)
+            .icon_color(color)
+            .on_activate(fn() {
+                self.clicks += 1
+                self.last = "activate"
+                cx.notify()
+            })
+            .on_menu_open(fn() {
+                self.last = "menu_opened"
+                cx.notify()
+            })
+            .menu([
+                ui_tray_open(self, cx),
+                gui.tray_check("Mute alerts", self.muted, fn() {
+                    self.muted = !self.muted
+                    self.last = "mute:{self.muted}"
+                    cx.set_tray(self.build_tray(cx))
+                    cx.notify()
+                }),
+                gui.tray_submenu("Quick status", [
+                    gui.tray_item("Online", fn() {
+                        self.last = "status:online"
+                        cx.notify()
+                    }),
+                    gui.tray_item("Away", fn() {
+                        self.last = "status:away"
+                        cx.notify()
+                    }),
+                ]),
+                gui.tray_disabled("Synced"),
+                gui.tray_separator(),
+                gui.tray_item_key("Refresh", "mod+r", fn() {
+                    self.last = "refresh"
+                    cx.notify()
+                }),
+            ])
+    }
+}
+
+fn ui_tray_open(app: TrayApp, cx: gui.Cx) -> gui.TrayItem {
+    return gui.tray_item("Ping", fn() {
+        app.last = "ping"
+        cx.notify()
+    })
+}
+
+impl gui.View for TrayApp {
+    fn render(self, cx: gui.Cx) -> gui.El {
+        if !self.init {
+            self.init = true
+            cx.set_tray(self.build_tray(cx))
+        }
+        let t = cx.theme()
+        return gui.col().key("root").pad(t.s5).gap(t.s4).children([
+            ui.heading(cx, "System tray"),
+            ui.muted(cx, "tray={self.present} muted={self.muted} clicks={self.clicks} last={self.last}"),
+            gui.row().gap(t.s2).children([
+                ui.button(cx, if self.muted { "Unmute" } else { "Mute" }).key("toggle-mute").on_press(cx.handler(self, fn(a: TrayApp) {
+                    a.muted = !a.muted
+                    a.last = "mute:{a.muted}"
+                    if a.present {
+                        cx.set_tray(a.build_tray(cx))
+                    }
+                })),
+                ui.button(cx, if self.present { "Remove tray" } else { "Show tray" }).key("toggle-tray").on_press(cx.handler(self, fn(a: TrayApp) {
+                    a.present = !a.present
+                    if a.present {
+                        cx.set_tray(a.build_tray(cx))
+                    } else {
+                        cx.remove_tray()
+                    }
+                })),
+            ]),
+        ])
+    }
+}
+
+fn main() {
+    gui.App.new().window("Rosa's Tray", TrayApp {}).theme(gui.Theme.light()).run()
+}

@@ -973,6 +973,22 @@ impl Cx {
         self.command(PendingCmd { kind: "raw", line: km.line() })
     }
 
+    // Creates or updates the native OS system tray icon and menu.
+    pub fn set_tray(self, spec: Tray) {
+        if let some(s) = self.surface {
+            let line = s.install_tray(spec)
+            self.command(PendingCmd { kind: "raw", line: line })
+        }
+    }
+
+    // Removes the native OS system tray icon, if present.
+    pub fn remove_tray(self) {
+        if let some(s) = self.surface {
+            s.clear_tray()
+        }
+        self.command(PendingCmd { kind: "raw", line: wire.cmd_tray_remove() })
+    }
+
     fn command(self, c: PendingCmd) {
         if let some(s) = self.surface {
             let was_idle = s.pending.len() == 0
@@ -1411,6 +1427,9 @@ pub class Surface {
     ack: Map[int, int] = Map[int, int]()
     pending: List[PendingCmd] = []
     clip: List[fn(str?)] = []
+    tray_items: Map[str, fn()] = Map[str, fn()]()
+    tray_activate: fn()? = none
+    tray_menu_open: fn()? = none
 }
 
 impl Surface {
@@ -1480,6 +1499,25 @@ impl Surface {
             if self.clip.len() > 0 {
                 let f = self.clip.remove(0)
                 f(ev.text)
+            }
+            return
+        }
+        if ev.kind == "tray_activate" {
+            if let some(f) = self.tray_activate {
+                f()
+            }
+            return
+        }
+        if ev.kind == "tray_menu_opened" {
+            if let some(f) = self.tray_menu_open {
+                f()
+            }
+            return
+        }
+        if ev.kind == "tray_menu" {
+            let iid = ev.item_id or ""
+            if let some(f) = self.tray_items.get(iid) {
+                f()
             }
             return
         }
@@ -1884,12 +1922,159 @@ fn diff_children(n: El, o: El, s: Surface) {
     }
 }
 
+// ---- system tray ----
+
+// One item in a native OS system tray menu.
+pub struct TrayItem {
+    pub id: str = ""
+    pub label: str = ""
+    pub kind: str = "action"
+    pub enabled: bool = true
+    pub checked: bool = false
+    pub shortcut: str = ""
+    pub children: List[TrayItem] = []
+    pub run: fn() = fn() {}
+}
+
+pub fn tray_item(label: str, run: fn()) -> TrayItem => TrayItem { label: label, run: run }
+
+pub fn tray_item_key(label: str, shortcut: str, run: fn()) -> TrayItem => TrayItem { label: label, shortcut: shortcut, run: run }
+
+pub fn tray_check(label: str, checked: bool, run: fn()) -> TrayItem => TrayItem { kind: "check", label: label, checked: checked, run: run }
+
+pub fn tray_disabled(label: str) -> TrayItem => TrayItem { label: label, enabled: false }
+
+pub fn tray_submenu(label: str, items: List[TrayItem]) -> TrayItem => TrayItem { kind: "submenu", label: label, children: items }
+
+pub fn tray_separator() -> TrayItem => TrayItem { kind: "sep" }
+
+// Specification for a native OS system tray icon (pass to `App.tray` or `cx.set_tray`).
+pub class Tray {
+    id_val: str = "dev.rosas.app"
+    title_val: str = ""
+    tooltip_val: str = ""
+    icon_color_val: str = ""
+    icon_png_val: str = ""
+    icon_name_val: str = ""
+    primary_menu: bool = false
+    items: List[TrayItem] = []
+    activate_fn: fn()? = none
+    menu_open_fn: fn()? = none
+}
+
+pub fn tray(title: str) -> Tray => Tray { title_val: title }
+
+impl Tray {
+    pub fn id(self, id: str) -> Tray {
+        self.id_val = id
+        return self
+    }
+
+    pub fn tooltip(self, text: str) -> Tray {
+        self.tooltip_val = text
+        return self
+    }
+
+    pub fn icon_color(self, hex: str) -> Tray {
+        self.icon_color_val = hex
+        return self
+    }
+
+    pub fn icon_png(self, path: str) -> Tray {
+        self.icon_png_val = path
+        return self
+    }
+
+    pub fn icon_name(self, name: str) -> Tray {
+        self.icon_name_val = name
+        return self
+    }
+
+    pub fn menu_on_primary_click(self) -> Tray {
+        self.primary_menu = true
+        return self
+    }
+
+    pub fn menu(self, items: List[TrayItem]) -> Tray {
+        self.items = items
+        return self
+    }
+
+    pub fn on_activate(self, f: fn()) -> Tray {
+        self.activate_fn = some(f)
+        return self
+    }
+
+    pub fn on_menu_open(self, f: fn()) -> Tray {
+        self.menu_open_fn = some(f)
+        return self
+    }
+}
+
+fn encode_tray_items(items: List[TrayItem], handlers: Map[str, fn()], seq: List[int]) -> List[wire.TrayItemSpec] {
+    let out: List[wire.TrayItemSpec] = []
+    for it in items {
+        if it.kind == "sep" {
+            out.push(wire.TrayItemSpec { kind: "sep" })
+        } else if it.kind == "submenu" {
+            let sub = encode_tray_items(it.children, handlers, seq)
+            out.push(wire.TrayItemSpec { kind: "submenu", label: some(it.label), enabled: it.enabled, items: sub })
+        } else {
+            let mut item_id = it.id
+            if item_id == "" {
+                item_id = "t{seq[0]}"
+                seq[0] += 1
+            }
+            if it.enabled {
+                handlers[item_id] = it.run
+            }
+            let sc: str? = if it.shortcut == "" { none } else { some(it.shortcut) }
+            out.push(wire.TrayItemSpec {
+                kind: it.kind,
+                id: some(item_id),
+                label: some(it.label),
+                enabled: it.enabled,
+                checked: it.checked,
+                shortcut: sc,
+            })
+        }
+    }
+    return out
+}
+
+impl Surface {
+    fn clear_tray(self) {
+        self.tray_items.clear()
+        self.tray_activate = none
+        self.tray_menu_open = none
+    }
+
+    fn install_tray(self, spec: Tray) -> str {
+        self.tray_items.clear()
+        self.tray_activate = spec.activate_fn
+        self.tray_menu_open = spec.menu_open_fn
+        let seq = [0]
+        let wire_items = encode_tray_items(spec.items, self.tray_items, seq)
+        return wire.cmd_tray_set(
+            spec.id_val,
+            spec.title_val,
+            spec.tooltip_val,
+            spec.icon_color_val,
+            spec.icon_png_val,
+            spec.icon_name_val,
+            spec.primary_menu,
+            wire_items,
+        )
+    }
+}
+
 // ---- the app ----
 
 pub class App {
     root: View? = none
     km: Keymap? = none
     th: Theme? = none
+    initial_tray: Tray? = none
 }
 
 impl App {
@@ -1915,6 +2100,12 @@ impl App {
         return self
     }
 
+    // Registers an initial native OS system tray icon and menu once the app starts.
+    pub fn tray(self, spec: Tray) -> App {
+        self.initial_tray = some(spec)
+        return self
+    }
+
     // Runs until the window closes: render, send what changed, wait for an event, handle it,
     // repeat. A `notify` from a coroutine wakes the wait with a `wake` event.
     pub fn run(self) {
@@ -1930,6 +2121,11 @@ impl App {
         }
         if let some(km) = self.km {
             if !send_line(km.line()) {
+                return
+            }
+        }
+        if let some(tr) = self.initial_tray {
+            if !send_line(surface.install_tray(tr)) {
                 return
             }
         }

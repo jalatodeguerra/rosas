@@ -16,6 +16,7 @@
 
 pub mod headless;
 pub mod native;
+pub mod tray;
 pub mod window;
 
 use std::path::Path;

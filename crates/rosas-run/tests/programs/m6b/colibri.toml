@@ -1,0 +1,6 @@
+[package]
+name = "m6b"
+
+[dependencies]
+rosas = { path = "../../../../../rosas" }
+rosas_kit = { path = "../../../../../rosas-kit" }

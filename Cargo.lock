@@ -2740,6 +2740,7 @@ dependencies = [
  "colibri-std",
  "rosas-embed",
  "rune",
+ "serde",
  "serde_json",
 ]
 

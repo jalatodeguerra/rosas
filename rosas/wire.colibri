@@ -655,6 +655,50 @@ pub fn cmd_set_clipboard(text: str) -> str => enc(CmdSetClipboard { cmd: "set_cl
 
 pub fn cmd_get_clipboard() -> str => enc(CmdBare { cmd: "get_clipboard" })
 
+// ---- system tray commands ----
+
+pub struct TrayItemSpec {
+    pub kind: str
+    @skip_none pub id: str? = none
+    @skip_none pub label: str? = none
+    pub enabled: bool = true
+    pub checked: bool = false
+    @skip_none pub shortcut: str? = none
+    pub items: List[TrayItemSpec] = []
+}
+
+struct CmdTraySet {
+    cmd: str
+    id: str
+    title: str
+    @skip_none tooltip: str? = none
+    @skip_none icon_color: str? = none
+    @skip_none icon_png: str? = none
+    @skip_none icon_name: str? = none
+    menu_on_primary_click: bool = false
+    menu: List[TrayItemSpec] = []
+}
+
+pub fn cmd_tray_set(id: str, title: str, tooltip: str, icon_color: str, icon_png: str, icon_name: str, menu_on_primary_click: bool, menu: List[TrayItemSpec]) -> str {
+    let tip: str? = if tooltip == "" { none } else { some(tooltip) }
+    let color: str? = if icon_color == "" { none } else { some(icon_color) }
+    let png: str? = if icon_png == "" { none } else { some(icon_png) }
+    let iname: str? = if icon_name == "" { none } else { some(icon_name) }
+    return enc(CmdTraySet {
+        cmd: "tray_set",
+        id: id,
+        title: title,
+        tooltip: tip,
+        icon_color: color,
+        icon_png: png,
+        icon_name: iname,
+        menu_on_primary_click: menu_on_primary_click,
+        menu: menu,
+    })
+}
+
+pub fn cmd_tray_remove() -> str => enc(CmdBare { cmd: "tray_remove" })
+
 // `pairs` is `[keys, action, when, keys, action, when, ...]` (`when` is "" for none).
 pub fn cmd_set_keymap(pairs: List[str]) -> str {
     let bs: List[Binding] = []
@@ -697,6 +741,8 @@ pub struct Event {
     @skip_none pub viewport_h: float? = none
     @skip_none pub cancelled: bool? = none
     @skip_none pub rect: List[float]? = none
+    @skip_none pub item_id: str? = none
+    @skip_none pub shown: bool? = none
 }
 
 pub fn parse_event(line: str) -> Event? {
